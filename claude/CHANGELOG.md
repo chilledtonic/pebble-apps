@@ -1,3 +1,8 @@
+## 0.5.3
+
+- A chat named with "Claude" in front or "session" after it, like "Claude chat app session", now finds the session called "chat app" when nothing matches the full name. The full name still wins when it matches.
+- "No Claude chat matches" now says which name it looked for.
+
 ## 0.5.2
 
 - "Tell the chat app session to run pwd" (or "tell the chat app session: run pwd") now goes to the chat or Code session whose nickname or title matches "chat app", with only "run pwd" as the message. Before, when the Pebble app named no chat, the whole sentence went to the default destination (for example Claude Duet). A name that matches nothing, or more than one chat, sends nothing. Messages without "to", ":" or "," after "session" or "chat", like "ask about the login session bug", still go to the default.

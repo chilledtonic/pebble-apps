@@ -590,3 +590,25 @@ test('"tell the <name> session to <prompt>" with no chat_id routes by name, not 
   f.calls.length=0;const r=await f.action('send_to_agent',{chat_id:'code:'+CODE,message:'tell the chat app session to run pwd'});
   assert.equal(r.session_id,'code:'+CODE);assert.equal(sent(),'tell the chat app session to run pwd ⌚');
 });
+test('a spoken chat_id like "Claude chat app session" falls back to "chat app" only when the full name matches nothing',async()=>{
+  const f=fixture();await f.connect();
+  const codes=[[CODE,'chat app'],['cse_other','Claude plugin chat test'],['cse_plug','plugin notes']];
+  f.routes['GET /v1/code/sessions?limit=100']=()=>json({data:codes.map(([id,title])=>({id,title})),next_cursor:null});
+  for(const [id,title] of codes){f.routes['GET /v1/code/sessions/'+id]=()=>json({id,title,status:'active'});f.routes['POST /v1/code/sessions/'+id+'/events']=()=>json({results:[{event_id:'evt-'+id}]});}
+  const to=async chat_id=>{const r=await f.action('send_to_agent',{chat_id,message:'run pwd'});return r.session_id||r.message;};
+  for(const chat_id of ['Claude chat app','claude code chat app session','chat app session']) assert.equal(await to(chat_id),'code:'+CODE,chat_id);
+  // The full name wins when it matches: "Claude plugin" stays on its one title, not every "plugin".
+  assert.equal(await to('Claude plugin'),'code:cse_other');
+  // Bare "plugin" matches two titles, so it is ambiguous, not a guess.
+  assert.match(await to('Claude plugin session'),/Multiple/);
+  // Full-name title beats a bare nickname; full-name nickname beats everything; bare nicknames come before bare titles.
+  await f.config({type:'save_session',session_id:'code:cse_plug',nickname:'chat app'});
+  assert.equal(await to('Claude chat app'),'code:cse_plug','bare exact nickname beats bare title');
+  f.routes['GET /v1/code/sessions?limit=100']=()=>json({data:[...codes,['cse_full','Claude chat app']].map(([id,title])=>({id,title})),next_cursor:null});
+  f.routes['GET /v1/code/sessions/cse_full']=()=>json({id:'cse_full',title:'Claude chat app',status:'active'});f.routes['POST /v1/code/sessions/cse_full/events']=()=>json({results:[{event_id:'e'}]});
+  assert.equal(await to('Claude chat app'),'code:cse_full');
+  await f.config({type:'save_session',session_id:'code:cse_other',nickname:'Claude chat app production'});
+  assert.equal(await to('Claude chat app'),'code:cse_other');
+  // The no-match error names what was searched, capped and without control characters.
+  assert.equal(await to('nothing\nFORGED: x'+'y'.repeat(80)),'No Claude chat matches "nothing FORGED: x'+'y'.repeat(43)+'". Choose one from agent/chats or in settings.');
+});

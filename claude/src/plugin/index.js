@@ -579,7 +579,12 @@ function createService(storage, fetch, now) {
     var partial = ids.filter(function (id) { return names[id].toLowerCase().indexOf(query) >= 0; });
     if (partial.length === 1) return sessionRef(partial[0]);
     if (partial.length > 1) throw invalid('Multiple Claude nicknames match. Use an exact nickname or chat id.');
-    var matches = [];
+    // Spoken names often carry the product or the noun: "Claude chat app session" means "chat app".
+    // The bare name is tried only after the full name matched nothing anywhere, nickname or title.
+    var bare = query.replace(/^claude\s+(?:code\s+)?/, '').replace(/\s+(?:session|chat)$/, '');
+    if (bare === query) bare = '';
+    var matches = [], bareMatches = [];
+    function add(list, row) { if (!list.some(function (other) { return other.session_id === row.session_id; })) list.push(row); }
     for (var kind of (chosenKind(state) === 'duet' ? ['chat', 'code', 'duet'] : ['chat', 'code'])) {
       var cursor = null, seen = Object.create(null), pages = 0;
       do {
@@ -592,14 +597,24 @@ function createService(storage, fetch, now) {
           break; // Optional Duet availability must not block regular chat searches.
         }
         page.sessions.forEach(function (row) {
-          if (row.session_id.split(':')[1].toLowerCase() === query || row.title.toLowerCase().indexOf(query) >= 0) {
-            if (!matches.some(function (other) { return other.session_id === row.session_id; })) matches.push(row);
-          }
+          var title = row.title.toLowerCase();
+          if (row.session_id.split(':')[1].toLowerCase() === query || title.indexOf(query) >= 0) add(matches, row);
+          else if (bare && title.indexOf(bare) >= 0) add(bareMatches, row);
         });
         cursor = page.next_cursor;
       } while (cursor);
     }
-    if (matches.length !== 1) throw invalid(matches.length ? 'Multiple Claude chats match. Use a nickname or exact chat id.' : 'No Claude chat matches that name. Choose one from agent/chats or in settings.');
+    if (!matches.length && bare) {
+      var bareExact = ids.filter(function (id) { return names[id].toLowerCase() === bare; });
+      if (bareExact.length === 1) return sessionRef(bareExact[0]);
+      var barePartial = ids.filter(function (id) { return names[id].toLowerCase().indexOf(bare) >= 0; });
+      if (barePartial.length === 1) return sessionRef(barePartial[0]);
+      if (barePartial.length > 1) throw invalid('Multiple Claude nicknames match. Use an exact nickname or chat id.');
+      matches = bareMatches;
+    }
+    // Control characters stripped: the message is logged.
+    var said = chatId.trim().slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
+    if (matches.length !== 1) throw invalid(matches.length ? 'Multiple Claude chats match. Use a nickname or exact chat id.' : 'No Claude chat matches "' + said + '". Choose one from agent/chats or in settings.');
     return sessionRef(matches[0].session_id);
   }
   async function action(request) {
