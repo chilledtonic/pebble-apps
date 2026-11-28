@@ -567,3 +567,26 @@ test('new task: failed create says nothing was sent; failed first message never 
   const saved=JSON.parse(f.storage.get('claude.connection.v1'));saved.nicknamesByOrg={[ORG]:{['code:'+CODE]:'New Task'}};f.storage.set('claude.connection.v1',JSON.stringify(saved));
   f.calls.length=0;assert.equal((await f.action('send_to_agent',{chat_id:'new task',message:'hi'})).session_id,'code:'+CODE);
 });
+test('"tell the <name> session to <prompt>" with no chat_id routes by name, not to the default',async()=>{
+  const f=duetFixture();await f.connect();await useDefault(f);await f.config({type:'select',session_id:'chat:'+CHAT});await f.config({type:'kind',kind:'duet'});
+  f.routes['GET /v1/code/sessions?limit=100']=()=>json({data:[{id:CODE,title:'Claude chat app fixes'}],next_cursor:null});
+  f.routes['GET '+CDETAIL]=()=>json({id:CODE,title:'Claude chat app fixes',status:'active'});
+  const sent=()=>{const p=posts(f)[0],b=JSON.parse(p.init.body);return p.key.endsWith('/events')?b.events[0].payload.message.content[0].text:b.body||b.prompt;};
+  for(const [message,prompt] of [['Tell Claude chat app session to run pwd','run pwd'],['ask the chat app session: run pwd','run pwd'],
+    ['tell the chat app session to ./run.sh -1','./run.sh -1']]){
+    f.calls.length=0;const r=await f.action('send_to_agent',{message});assert.equal(r.session_id,'code:'+CODE,r.message);assert.equal(sent(),prompt+' ⌚');
+  }
+  // Not a named destination: the whole message goes to the default (Duet here), untouched.
+  for(const message of ['ask about the login session bug','tell the team chat we are late','tell Claude session to run pwd',
+    'tell Claude Code session to run pwd','tell the new chat to run pwd','tell '+' '.repeat(16000-6)+'x']){
+    f.calls.length=0;const r=await f.action('send_to_agent',{message});assert.equal(r.session_id,'duet:main',message);assert.equal(sent(),message+' ⌚');
+  }
+  // A named session that matches nothing, or more than one chat, fails without sending.
+  f.routes['GET '+BASE+'/chat_conversations?limit=100']=()=>json([{...chat(),name:'chat app notes'}]);
+  for(const message of ['tell the nowhere session to run pwd','tell the chat app session to run pwd']){
+    f.calls.length=0;assert.equal((await f.action('send_to_agent',{message})).code,'INVALID_ARGS',message);assert.equal(posts(f).length,0);
+  }
+  // An explicit chat_id wins; the message is sent untouched.
+  f.calls.length=0;const r=await f.action('send_to_agent',{chat_id:'code:'+CODE,message:'tell the chat app session to run pwd'});
+  assert.equal(r.session_id,'code:'+CODE);assert.equal(sent(),'tell the chat app session to run pwd ⌚');
+});

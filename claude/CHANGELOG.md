@@ -1,3 +1,7 @@
+## 0.5.2
+
+- "Tell the chat app session to run pwd" (or "tell the chat app session: run pwd") now goes to the chat or Code session whose nickname or title matches "chat app", with only "run pwd" as the message. Before, when the Pebble app named no chat, the whole sentence went to the default destination (for example Claude Duet). A name that matches nothing, or more than one chat, sends nothing. Messages without "to", ":" or "," after "session" or "chat", like "ask about the login session bug", still go to the default.
+
 ## 0.5.1
 
 - Long requests to a Claude chat no longer time out with "plugin did not respond" while Claude writes its reply: a message counts as sent once Claude has saved it, without waiting for the whole reply. If Claude hasn't saved it within about 12 seconds, it waits for the reply as before.

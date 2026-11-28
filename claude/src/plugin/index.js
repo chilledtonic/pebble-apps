@@ -25,6 +25,17 @@ function parseStartNew(message) {
   var prompt = match ? message.slice(match[0].length).trim() : '';
   return prompt ? { noun: match[1].toLowerCase(), prompt: prompt } : null;
 }
+// "tell [the] [claude] <name> session to <prompt>" (or "session: <prompt>") spoken as the message, when the host
+// didn't pick a chat_id. Needs "to", ":" or "," after the noun so "ask about the login session bug" stays a message.
+// Only the start is searched, and the name is capped, so a long message can't make the regex slow.
+var TELL_SESSION = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:claude\s+(?:code\s+)?)?(\S[^\n]{0,59}?)\s+(?:session|chat)(?:\s+to\s+|\s*[:,]\s*)/i;
+// Names that are not a destination: the prefix the regex peeled off, or words resolve() treats as "create one".
+var NOT_A_NAME = ['claude', 'code', 'claude code'].concat(NEW_CHAT, NEW_TASK);
+function parseTellSession(message) {
+  var match = TELL_SESSION.exec(message.slice(0, 200));
+  var name = match ? match[1].trim() : '', prompt = match ? message.slice(match[0].length).trim() : '';
+  return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name: name, prompt: prompt } : null;
+}
 var HOSTS = ['claude.ai'];
 // Apps without Pebble.permissions fail a request to a domain the user hasn't allowed the same way
 // as a dead network, so there a failed request is all we know.
@@ -601,6 +612,9 @@ function createService(storage, fetch, now) {
     orgPath(state);
     var message = args.message, chatId = args.chat_id, spoken = !chatId && parseStartNew(message);
     if (spoken) { message = spoken.prompt; chatId = spoken.noun !== 'chat' && state.environment ? 'new task' : 'new'; }
+    // Without this, "tell the chat app session to …" went to the default chat (Claude Duet) with the whole sentence.
+    var named = !chatId && !spoken && parseTellSession(message);
+    if (named) { message = named.prompt; chatId = named.name; }
     var ref = await resolve(state, chatId);
     if (sending) throw invalid('A Claude message is already being sent. Check it before sending another.');
     sending = true;
