@@ -346,19 +346,39 @@ function createService(storage, fetch, cache) {
     var all = await bots(call, state);
     var byId = all.find(function (b) { return b.id === chatId.trim(); });
     if (byId) return byId;
-    var is = function (text) { return text.toLowerCase() === query; };
-    var has = function (text) { return text.toLowerCase().indexOf(query) >= 0; };
-    var byNickname = all.filter(function (b) { return is(nickname(state, b.id)); });
-    var byName = all.filter(function (b) { return is(b.name); });
-    // A bot renamed after the nickname was saved: refuse rather than guess.
-    if (byNickname.length && byName.some(function (b) { return byNickname.indexOf(b) < 0; }))
-      throw new PluginError("INVALID_ARGS", "“" + chatId.trim() + "” is both a nickname and another bot’s name. Rename one in settings, or use the bot’s id.");
-    var matches = byNickname.length ? byNickname : byName.length ? byName
-      : all.filter(function (b) { return has(nickname(state, b.id)) || has(b.name); });
+    function matching(name) {
+      var is = function (text) { return text.toLowerCase() === name; };
+      var has = function (text) { return text.toLowerCase().indexOf(name) >= 0; };
+      var byNickname = all.filter(function (b) { return is(nickname(state, b.id)); });
+      var byName = all.filter(function (b) { return is(b.name); });
+      // A bot renamed after the nickname was saved: refuse rather than guess.
+      if (byNickname.length && byName.some(function (b) { return byNickname.indexOf(b) < 0; }))
+        throw new PluginError("INVALID_ARGS", "\u201c" + name + "\u201d is both a nickname and another bot\u2019s name. Rename one in settings, or use the bot\u2019s id.");
+      return byNickname.length ? byNickname : byName.length ? byName
+        : all.filter(function (b) { return has(nickname(state, b.id)) || has(b.name); });
+    }
+    var matches = matching(query);
+    // A spoken name carries the product or the noun ("Grok Bot work bot" means "work"): tried only when the
+    // full name matches nothing.
+    var bare = query.replace(/^grok\s+(?:bot\s+)?/, "").replace(/\s+(?:bot|chat|session)$/, "");
+    if (!matches.length && bare && bare !== query) matches = matching(bare);
     if (matches.length === 1) return matches[0];
+    // Control characters replaced: the message is logged.
+    var said = chatId.trim().slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
     throw new PluginError("INVALID_ARGS", matches.length
       ? "Several Grok Bots match that name. Use the exact nickname, name or id."
-      : "No Grok Bot matches that name. Choose one from agent/chats.");
+      : "No Grok Bot matches \u201c" + said + "\u201d. Choose one from agent/chats.");
+  }
+
+  // "tell|ask [the] [grok [bot]] <name> bot|chat|session to|:|, <prompt>" spoken as the message, when the host
+  // didn't pick a chat_id. "to", ":" or "," must follow the noun, so "ask about the login bot bug" stays a message;
+  // only the start is searched and the name is capped, so a long message can't make the regex slow.
+  var TELL_BOT = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:grok\s+(?:bot\s+)?)?(\S[^\n]{0,59}?)\s+(?:bot|chat|session)(?:\s+to\s+|\s*[:,]\s*)/i;
+  var NOT_A_NAME = ["the", "new", "grok", "grok bot", "bot"];
+  function parseTellBot(message) {
+    var match = TELL_BOT.exec(message.slice(0, 200));
+    var name = match ? match[1].trim() : "", prompt = match ? message.slice(match[0].length).trim() : "";
+    return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name: name, prompt: prompt } : null;
   }
 
   /**
@@ -517,7 +537,13 @@ function createService(storage, fetch, cache) {
       throw new PluginError("INVALID_ARGS", "Provide a message between 1 and 16,000 characters.");
     var state = required();
     var call = await box(state, deadline);
-    var bot = await targetBot(call, state, args.chat_id);
+    var chatId = args.chat_id;
+    if (chatId !== undefined && chatId !== null && typeof chatId !== "string")
+      throw new PluginError("INVALID_ARGS", "Name a Grok Bot.");
+    // Without this, "tell the work bot to …" went to the default bot with the whole sentence.
+    var named = !(typeof chatId === "string" && chatId.trim()) && parseTellBot(message);
+    if (named) { message = named.prompt; chatId = named.name; }
+    var bot = await targetBot(call, state, chatId);
     if (deadline - Date.now() < SEND_MIN_LEFT_MS)
       throw new PluginError("PLUGIN_UNAVAILABLE", "Grok Bot is responding slowly, so the message was not sent. Try again shortly.");
     var clientNonce = nonce();

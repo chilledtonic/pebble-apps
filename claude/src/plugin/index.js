@@ -30,7 +30,7 @@ function parseStartNew(message) {
 // Only the start is searched, and the name is capped, so a long message can't make the regex slow.
 var TELL_SESSION = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:claude\s+(?:code\s+)?)?(\S[^\n]{0,59}?)\s+(?:session|chat)(?:\s+to\s+|\s*[:,]\s*)/i;
 // Names that are not a destination: the prefix the regex peeled off, or words resolve() treats as "create one".
-var NOT_A_NAME = ['claude', 'code', 'claude code'].concat(NEW_CHAT, NEW_TASK);
+var NOT_A_NAME = ['the', 'claude', 'code', 'claude code'].concat(NEW_CHAT, NEW_TASK);
 function parseTellSession(message) {
   var match = TELL_SESSION.exec(message.slice(0, 200));
   var name = match ? match[1].trim() : '', prompt = match ? message.slice(match[0].length).trim() : '';
@@ -293,7 +293,9 @@ function createService(storage, fetch, now) {
         nickname: nickname(state, kind + ':' + id), isDefault: !!defaultChat(state) && defaultChat(state).session_id === kind + ':' + id,
         title: (kind === 'chat' ? row.name : row.title) || 'Untitled',
         status: row.status || '', connection: row.connection_status || '',
-        updated_at: row.updated_at || row.last_event_at || '',
+        // Last message, not last metadata change: a Code session's updated_at also moves on archive and renames.
+        updated_at: row.last_event_at || row.updated_at || '',
+        archived: kind === 'chat' ? row.is_archived === true : row.status === 'archived',
         url: ORIGIN + '/' + kind + '/' + id };
     });
     sessions.sort(function (a, b) { return (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0); });
@@ -597,6 +599,7 @@ function createService(storage, fetch, now) {
           break; // Optional Duet availability must not block regular chat searches.
         }
         page.sessions.forEach(function (row) {
+          if (row.archived) return; // Names never reach archived chats; an id or nickname still can.
           var title = row.title.toLowerCase();
           if (row.session_id.split(':')[1].toLowerCase() === query || title.indexOf(query) >= 0) add(matches, row);
           else if (bare && title.indexOf(bare) >= 0) add(bareMatches, row);
@@ -614,7 +617,9 @@ function createService(storage, fetch, now) {
     }
     // Control characters stripped: the message is logged.
     var said = chatId.trim().slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
-    if (matches.length !== 1) throw invalid(matches.length ? 'Multiple Claude chats match. Use a nickname or exact chat id.' : 'No Claude chat matches "' + said + '". Choose one from agent/chats or in settings.');
+    if (!matches.length) throw invalid('No Claude chat matches "' + said + '". Choose one from agent/chats or in settings.');
+    // Several titles match: the one with the latest message wins.
+    matches.sort(function (a, b) { return (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0); });
     return sessionRef(matches[0].session_id);
   }
   async function action(request) {
@@ -653,7 +658,7 @@ function createService(storage, fetch, now) {
     orgPath(state);
     var rows = [];
     for (var kind of (chosenKind(state) === 'duet' ? ['chat', 'code', 'duet'] : ['chat', 'code'])) {
-      try { rows = rows.concat((await list(state, { kind: kind })).sessions); }
+      try { rows = rows.concat((await list(state, { kind: kind })).sessions.filter(function (row) { return !row.archived; })); }
       catch (error) { if (kind !== 'duet') throw error; }
     }
     rows.sort(function (a, b) { return (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0); });

@@ -1,6 +1,18 @@
 export const KEY = "muse.connection.v1";
 const CHATS_KEY = "muse.chats.v1";
 const MAIN = "main";
+// "tell|ask [the] [muse] <name> chat|session|thread to|:|, <prompt>" spoken as the message, when the host didn't
+// pick a chat_id. "to", ":" or "," must follow the noun, so "ask about the login session bug" stays a message;
+// only the start is searched and the name is capped, so a long message can't make the regex slow.
+const TELL_CHAT =
+  /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:muse\s+)?(\S[^\n]{0,59}?)\s+(?:chat|session|thread)(?:\s+to\s+|\s*[:,]\s*)/i;
+const NOT_A_NAME = ["the", "new", "muse"];
+function parseTellChat(message) {
+  const match = TELL_CHAT.exec(message.slice(0, 200));
+  const name = match ? match[1].trim() : "";
+  const prompt = match ? message.slice(match[0].length).trim() : "";
+  return prompt && !NOT_A_NAME.includes(name.toLowerCase()) ? { name, prompt } : null;
+}
 const MAIN_TITLE = "Main chat";
 // The host stops an action after 20s and gives plugins no timers, so sends run on a clock budget.
 const SEND_BUDGET_MS = 18000;
@@ -241,16 +253,26 @@ export function createService(
       return state.selected;
     }
     if (chats.some((c) => c.id === query)) return query;
-    const exact = chats.filter((c) => c.title.toLowerCase() === q);
-    const found = exact.length
-      ? exact
-      : chats.filter((c) => c.title.toLowerCase().includes(q));
+    const byTitle = (name) => {
+      const exact = chats.filter((c) => c.title.toLowerCase() === name);
+      return exact.length ? exact : chats.filter((c) => c.title.toLowerCase().includes(name));
+    };
+    let found = byTitle(q);
+    // A spoken name carries the product or the noun ("Muse work chat" means "work"): tried only when the
+    // full name matches nothing.
+    const bare = q.replace(/^muse\s+/, "").replace(/\s+(?:chat|session|thread)$/, "");
+    if (!found.length && bare && bare !== q) {
+      if (bare === MAIN) return MAIN;
+      found = byTitle(bare);
+    }
     if (found.length === 1) return found[0].id;
+    // Control characters replaced: the message is logged.
+    const said = query.slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
     throw new PluginError(
       "INVALID_ARGS",
       found.length
         ? "Multiple Muse chats match. Use the exact chat name or id."
-        : "No Muse chat matches that name. Choose one from agent/chats or in settings.",
+        : `No Muse chat matches "${said}". Choose one from agent/chats or in settings.`,
     );
   }
   async function source(request) {
@@ -317,8 +339,8 @@ export function createService(
     return serial(async () => {
       if (request?.action !== "send_to_agent")
         throw new PluginError("INVALID_ARGS", "Unknown action.");
-      const message = request.args?.message;
-      const chatId = request.args?.chat_id;
+      let message = request.args?.message;
+      let chatId = request.args?.chat_id;
       if (chatId != null && typeof chatId !== "string")
         throw new PluginError("INVALID_ARGS", "Name a Muse chat.");
       if (
@@ -330,6 +352,9 @@ export function createService(
           "INVALID_ARGS",
           "Provide a message between 1 and 16,000 characters.",
         );
+      // Without this, "tell the work chat to …" went to the selected chat with the whole sentence.
+      const named = !chatId?.trim() && parseTellChat(message);
+      if (named) ({ name: chatId, prompt: message } = named);
       const state = required();
       slow(deadline);
       let late = false;

@@ -1,3 +1,8 @@
+## 0.5.4
+
+- Finding a chat by name skips archived chats and Code sessions, and agent/chats no longer lists them. When several titles match, the one with the latest message wins instead of the send failing.
+- "Tell the session to …" with no name goes to the default destination, as before 0.5.2.
+
 ## 0.5.3
 
 - A chat named with "Claude" in front or "session" after it, like "Claude chat app session", now finds the session called "chat app" when nothing matches the full name. The full name still wins when it matches.

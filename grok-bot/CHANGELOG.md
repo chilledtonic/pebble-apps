@@ -1,3 +1,8 @@
+## 0.4.2
+
+- "Tell the work bot to deploy" now goes to the bot whose nickname or name matches "work", with only "deploy" as the message. Before, it went to the default bot with the whole sentence. It needs "to", ":" or "," after "bot", "chat" or "session"; "tell Grok Bot to …" still goes to the default bot.
+- A spoken name with "Grok Bot" in front or "bot" after it finds the bot when the full name matches nothing. "No Grok Bot matches" now says which name it looked for.
+
 ## 0.4.1
 
 - Sign-in could fail with "Could not reach Grok Bot" right after the browser said "All set" (MOB-17409). Boxes that Cursor gives a port token instead of a network token are now reached with it, as the Grok Bot desktop app does.

@@ -586,3 +586,44 @@ test("a box 404 logs its plain body and which box fields and headers were used, 
   assert.ok(all.includes("EnsureSandBox fields gatewayUrl,gatewayToken,anyrunNetworkToken; sent x-anyrun-network-token"), all);
   assert.ok(!/cursorvm|privatebox|abcdefghij|box-token|"net"/.test(all), all);
 });
+
+test('"tell the <name> bot to <prompt>" routes by name; spoken names drop "Grok Bot" and "bot"', async () => {
+  const grok = fakeGrokBot();
+  const service = createService(memoryStorage(), grok.fetch);
+  await service.config({ type: "connect", accessToken: "cursor-token" });
+  const sent = async (args) => {
+    const r = await service.action({ action: "send_to_agent", args });
+    const s = JSON.parse(r.semanticResult);
+    return [s.contactId, s.text];
+  };
+  assert.deepEqual(await sent({ message: "Tell the Team bot to deploy" }), ["g1", "deploy ⌚"]);
+  assert.deepEqual(await sent({ message: "ask Grok Bot team chat: ./run.sh -1" }), ["g1", "./run.sh -1 ⌚"]);
+  for (const chat_id of ["Grok Bot team", "grok team bot", "Team chat"])
+    assert.deepEqual(await sent({ message: "hi", chat_id }), ["g1", "hi ⌚"], chat_id);
+  // "Tell Grok Bot to …" is the plain default, and lookalikes stay whole messages to the default bot.
+  for (const message of ["tell Grok Bot to say hi", "tell the bot to say hi", "ask about the team bot bug"])
+    assert.deepEqual(await sent({ message }), ["a1", message + " ⌚"], message);
+  // An explicit chat_id wins over the message.
+  assert.deepEqual(await sent({ message: "tell the team bot to deploy", chat_id: "Ada" }), ["a1", "tell the team bot to deploy ⌚"]);
+  // A name that matches nothing fails without sending and says what it looked for.
+  const before = grok.calls.filter((c) => c.url.endsWith("/SendGrokBotUserMessage")).length;
+  await assert.rejects(service.action({ action: "send_to_agent", args: { message: "tell the nowhere bot to x" } }), /No Grok Bot matches “nowhere”/);
+  await assert.rejects(service.action({ action: "send_to_agent", args: { message: "x", chat_id: "a\nFORGED" } }), /“a FORGED”/);
+  assert.equal(grok.calls.filter((c) => c.url.endsWith("/SendGrokBotUserMessage")).length, before);
+});
+
+test('the spoken-name fallback keeps the nickname/name collision check; "new" and bad chat_id types are not names', async () => {
+  const grok = fakeGrokBot();
+  let renamed = false;
+  const fetch = async (url, init) => !(renamed && url.endsWith("/api/listAgents")) ? grok.fetch(url, init)
+    : { ok: true, status: 200, text: async () => JSON.stringify({ agents: [{ id: "g1", name: "Crew", memberIds: ["a1"] }, { id: "a1", name: "Ada" }] }) };
+  const storage = memoryStorage();
+  await createService(storage, fetch).config({ type: "connect", accessToken: "cursor-token" });
+  const service = createService(storage, fetch);
+  await service.config({ type: "saveNickname", id: "a1", nickname: "crew" });
+  renamed = true; // g1 was renamed "Crew" after Ada got that nickname
+  await assert.rejects(service.action({ action: "send_to_agent", args: { message: "x", chat_id: "Grok crew bot" } }), /both a nickname and another bot/);
+  await assert.rejects(service.action({ action: "send_to_agent", args: { message: "tell the team bot to go", chat_id: 5 } }), /Name a Grok Bot/);
+  const r = await service.action({ action: "send_to_agent", args: { message: "tell the new bot to go" } });
+  assert.equal(JSON.parse(r.semanticResult).text, "tell the new bot to go ⌚");
+});

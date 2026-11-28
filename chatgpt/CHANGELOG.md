@@ -1,3 +1,9 @@
+## 0.5.4
+
+- "Tell the feed polish session to run the tests" now goes to the Codex or ChatGPT chat whose nickname or title matches "feed polish", with only "run the tests" as the message. Before, it went to the default destination with the whole sentence. It needs "to", ":" or "," after "chat", "session", "task" or "thread"; other messages are unchanged.
+- A spoken name with "Codex" or "ChatGPT" in front, or "session" or "chat" after it, finds the chat when the full name matches nothing.
+- When several titles match, the most recently active chat wins instead of the send failing. Archived chats were already left out.
+
 ## 0.5.3
 
 - When ChatGPT refuses a new message ("ChatGPT did not accept a new message"), it now says which step ChatGPT refused, and the phone log records the shape of what ChatGPT answered and its short reason fields (no tokens, ids or message text), so a bug report can show the cause.

@@ -342,3 +342,31 @@ test("session shapes log types and status words, never ids, tokens or names", ()
       'error:str(28), status:str(8), user:{email:str(5), id:num, tier:2}, vms:{?}}',
   );
 });
+test('"tell the <name> chat to <prompt>" routes by name; spoken names drop "Muse" and "chat"', async () => {
+  const f = fixture();
+  await f.connect();
+  const sent = async (args) => {
+    await f.service.action({ action: "send_to_agent", args });
+    return f.calls.filter(Array.isArray).at(-1).slice(0, 2);
+  };
+  assert.deepEqual(await sent({ message: "Tell the Spanish quiz chat to quiz me" }), ["spanish", "quiz me ⌚"]);
+  assert.deepEqual(await sent({ message: "ask Muse spanish chat: ./run.sh -1" }), ["spanish", "./run.sh -1 ⌚"]);
+  for (const chat_id of ["Muse Spanish quiz", "spanish quiz session", "muse main chat"])
+    assert.deepEqual(await sent({ message: "hi", chat_id }), [chat_id.includes("main") ? "main" : "spanish", "hi ⌚"], chat_id);
+  assert.deepEqual(await sent({ message: "tell the main chat to rest" }), ["main", "rest ⌚"]);
+  // "Tell Muse …" and lookalikes stay whole messages to the selected chat (main).
+  for (const message of ["tell Muse to say hi", "tell the chat to say hi", "ask about the spanish chat bug"])
+    assert.deepEqual(await sent({ message }), ["main", message + " ⌚"], message);
+  assert.deepEqual(await sent({ message: "tell the spanish chat to go", chat_id: "main" }), ["main", "tell the spanish chat to go ⌚"]);
+  // A name that matches nothing fails without sending and says what it looked for.
+  const count = f.calls.filter(Array.isArray).length;
+  await assert.rejects(f.service.action({ action: "send_to_agent", args: { message: "tell the nowhere chat to x" } }), /No Muse chat matches "nowhere"/);
+  await assert.rejects(f.service.action({ action: "send_to_agent", args: { message: "x", chat_id: "a\nFORGED" } }), /"a FORGED"/);
+  assert.equal(f.calls.filter(Array.isArray).length, count);
+});
+test('"tell the new chat to …" is not a chat name', async () => {
+  const f = fixture();
+  await f.connect();
+  await f.service.action({ action: "send_to_agent", args: { message: "tell the new chat to go" } });
+  assert.deepEqual(f.calls.filter(Array.isArray).at(-1).slice(0, 2), ["main", "tell the new chat to go ⌚"]);
+});

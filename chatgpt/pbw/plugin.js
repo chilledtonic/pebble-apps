@@ -6034,17 +6034,34 @@
           var found = await list();
           var listed = byId(found.chats);
           if (listed) return listed;
-          var exact = nicknamed.filter(function(n) {
-            return n.nickname.toLowerCase() === wanted;
-          });
-          if (exact.length === 1) return exact[0];
-          var partial = nicknamed.filter(function(n) {
-            return n.nickname.toLowerCase().indexOf(wanted) >= 0;
-          });
-          if (partial.length === 1) return partial[0];
-          return util.pick(found.chats, query, function(chat) {
-            return chat.nickname || chat.label;
-          }, "Codex chat");
+          function label(chat2) {
+            return (chat2.nickname || chat2.label).toLowerCase();
+          }
+          function byName(name) {
+            var exact = nicknamed.filter(function(n) {
+              return n.nickname.toLowerCase() === name;
+            });
+            if (exact.length === 1) return exact[0];
+            var partial = nicknamed.filter(function(n) {
+              return n.nickname.toLowerCase().indexOf(name) >= 0;
+            });
+            if (partial.length === 1) return partial[0];
+            if (partial.length > 1) throw PluginError("INVALID_ARGS", 'More than one Codex chat nickname matches "' + name + '". Use the whole nickname.');
+            return found.chats.filter(function(c) {
+              return label(c) === name;
+            })[0] || found.chats.filter(function(c) {
+              return label(c).indexOf(name) >= 0;
+            })[0] || null;
+          }
+          var bare = wanted.replace(/^(?:chatgpt|codex)\s+/, "").replace(/\s+(?:chat|session|task|thread)$/, "");
+          var chat = byName(wanted) || bare !== wanted && bare && byName(bare);
+          if (chat) return chat;
+          if (!found.chats.length) throw PluginError("PLUGIN_UNAVAILABLE", "No Codex chats found.");
+          var names = found.chats.slice(0, 8).map(function(c) {
+            return '"' + (c.nickname || c.label) + '"';
+          }).join(", ");
+          var said = query.trim().slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+          throw PluginError("INVALID_ARGS", 'No Codex chat matches "' + said + '". Choose one of: ' + names + ".");
         }
         async function send(args) {
           var text = args && args.message;
@@ -6765,6 +6782,13 @@
         var prompt = match ? message.slice(match[0].length).trim() : "";
         return prompt ? { noun: match[1].toLowerCase(), prompt } : null;
       }
+      var TELL_CHAT = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:(?:chatgpt|codex)\s+)?(\S[^\n]{0,59}?)\s+(?:chat|session|task|thread)(?:\s+to\s+|\s*[:,]\s*)/i;
+      var NOT_A_NAME = ["the", "chatgpt", "codex", "new", NEW_CHAT_ID].concat(NEW_TASK);
+      function parseTellChat(message) {
+        var match = TELL_CHAT.exec(message.slice(0, 200));
+        var name = match ? match[1].trim() : "", prompt = match ? message.slice(match[0].length).trim() : "";
+        return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name, prompt } : null;
+      }
       var PART_LABELS = { computers: "Computers: ", cloud: "Codex Cloud: ", chatgpt: "ChatGPT chats: " };
       function chatInstance(id, name, title) {
         return { instanceId: id, properties: { name: { shortText: { text: name } }, title: { shortText: { text: title } } } };
@@ -6911,6 +6935,11 @@
             text = spoken.prompt;
             wanted = spoken.noun !== "chat" && saved.newTask ? "new task" : NEW_CHAT_ID;
           }
+          var named = !wanted && !spoken && parseTellChat(text);
+          if (named) {
+            text = named.prompt;
+            wanted = named.name.toLowerCase();
+          }
           text += " ⌚";
           var nicknamed = Object.keys(saved.nicknames).some(function(key) {
             return saved.nicknames[key].nickname.toLowerCase() === wanted;
@@ -6932,7 +6961,7 @@
             return dots.send({ message: text });
           }
           if (wanted === NEW_CHAT_ID || wanted === NEW_CHAT_NAME.toLowerCase()) return chatgpt.send({ message: text });
-          return chats.send({ message: text, chat: spoken ? wanted : args.chat_id });
+          return chats.send({ message: text, chat: named ? named.name : spoken ? wanted : args.chat_id });
         }
         async function action(request) {
           var handler = request && actions[request.action];

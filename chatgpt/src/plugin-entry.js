@@ -24,6 +24,17 @@ function parseStartNew(message) {
   var prompt = match ? message.slice(match[0].length).trim() : '';
   return prompt ? { noun: match[1].toLowerCase(), prompt: prompt } : null;
 }
+// "tell|ask [the] [chatgpt|codex] <name> chat|session|task|thread to|:|, <prompt>" spoken as the message, when the
+// host didn't pick a chat_id. "to", ":" or "," must follow the noun, so "ask about the login session bug" stays a
+// message; only the start is searched and the name is capped, so a long message can't make the regex slow.
+var TELL_CHAT = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:(?:chatgpt|codex)\s+)?(\S[^\n]{0,59}?)\s+(?:chat|session|task|thread)(?:\s+to\s+|\s*[:,]\s*)/i;
+// Names that are not a destination: the product the regex peeled off, or words that create a chat.
+var NOT_A_NAME = ['the', 'chatgpt', 'codex', 'new', NEW_CHAT_ID].concat(NEW_TASK);
+function parseTellChat(message) {
+  var match = TELL_CHAT.exec(message.slice(0, 200));
+  var name = match ? match[1].trim() : '', prompt = match ? message.slice(match[0].length).trim() : '';
+  return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name: name, prompt: prompt } : null;
+}
 var PART_LABELS = { computers: 'Computers: ', cloud: 'Codex Cloud: ', chatgpt: 'ChatGPT chats: ' };
 
 function chatInstance(id, name, title) {
@@ -187,6 +198,9 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
       text = spoken.prompt;
       wanted = spoken.noun !== 'chat' && saved.newTask ? 'new task' : NEW_CHAT_ID;
     }
+    // Without this, "tell the chat app session to …" went to the default destination with the whole sentence.
+    var named = !wanted && !spoken && parseTellChat(text);
+    if (named) { text = named.prompt; wanted = named.name.toLowerCase(); }
     text += ' ⌚';
     var nicknamed = Object.keys(saved.nicknames).some(function (key) { return saved.nicknames[key].nickname.toLowerCase() === wanted; });
     if (NEW_TASK.indexOf(wanted) >= 0 && !nicknamed) {
@@ -206,7 +220,7 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
       return dots.send({ message: text });
     }
     if (wanted === NEW_CHAT_ID || wanted === NEW_CHAT_NAME.toLowerCase()) return chatgpt.send({ message: text });
-    return chats.send({ message: text, chat: spoken ? wanted : args.chat_id });
+    return chats.send({ message: text, chat: named ? named.name : spoken ? wanted : args.chat_id });
   }
 
   async function action(request) {

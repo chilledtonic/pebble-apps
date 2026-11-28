@@ -1,7 +1,7 @@
 {
   "name": "muse",
   "author": "Core Devices",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -87,7 +87,7 @@
       "actions": [
         {
           "name": "send_to_agent",
-          "description": "Send a message to one of the user's Muse chats. chat_id is an instanceId from agent/chats or a chat name; omit it to use the chat selected in plugin settings (Main chat by default). Do not use unless the user explicitly addresses Muse or asks to send something to it, e.g. \"message Muse …\", \"send to Muse …\", \"tell Muse …\", \"ask Muse …\" or \"Muse, …\". Never use it for notes, reminders, or messages meant for anyone else. Returns a delivery receipt, not Muse’s answer. Do not automatically retry an uncertain delivery.",
+          "description": "Send a message to one of the user's Muse chats. chat_id is an instanceId from agent/chats or a chat name; omit it to use the chat selected in plugin settings (Main chat by default). Do not use unless the user explicitly addresses Muse or asks to send something to it, e.g. \"message Muse …\", \"send to Muse …\", \"tell Muse …\", \"ask Muse …\" or \"Muse, …\". Never use it for notes, reminders, or messages meant for anyone else. Returns a delivery receipt, not Muse’s answer. Do not automatically retry an uncertain delivery. When the user names a chat (\"tell the Spanish chat to ...\"), put that name in chat_id and only the request in message.",
           "parameters": {
             "type": "object",
             "properties": {

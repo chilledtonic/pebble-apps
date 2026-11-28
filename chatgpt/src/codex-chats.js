@@ -146,7 +146,12 @@ function createCodexChats(storage, remote, cloud, chatgpt, auth, now) {
     return saved;
   }
 
-  /** The chat [query] names: an id (cached, then freshly listed) first, then a nickname, then a title. */
+  /**
+   * The chat [query] names: an id (cached, then freshly listed) first, then a nickname, then a title. Archived
+   * chats are never listed. When several titles match, the one with the latest message wins (the list is newest
+   * first). A name that matches nothing is tried again without "Codex"/"ChatGPT" in front and "chat"/"session"
+   * after it, since that is how it is spoken.
+   */
   async function resolve(query) {
     var saved = await prefs();
     var wanted = typeof query === 'string' ? query.trim().toLowerCase() : '';
@@ -160,11 +165,24 @@ function createCodexChats(storage, remote, cloud, chatgpt, auth, now) {
     var found = await list();
     var listed = byId(found.chats);
     if (listed) return listed;
-    var exact = nicknamed.filter(function (n) { return n.nickname.toLowerCase() === wanted; });
-    if (exact.length === 1) return exact[0];
-    var partial = nicknamed.filter(function (n) { return n.nickname.toLowerCase().indexOf(wanted) >= 0; });
-    if (partial.length === 1) return partial[0];
-    return util.pick(found.chats, query, function (chat) { return chat.nickname || chat.label; }, 'Codex chat');
+    function label(chat) { return (chat.nickname || chat.label).toLowerCase(); }
+    function byName(name) {
+      var exact = nicknamed.filter(function (n) { return n.nickname.toLowerCase() === name; });
+      if (exact.length === 1) return exact[0];
+      var partial = nicknamed.filter(function (n) { return n.nickname.toLowerCase().indexOf(name) >= 0; });
+      if (partial.length === 1) return partial[0];
+      if (partial.length > 1) throw PluginError('INVALID_ARGS', 'More than one Codex chat nickname matches "' + name + '". Use the whole nickname.');
+      return found.chats.filter(function (c) { return label(c) === name; })[0] ||
+        found.chats.filter(function (c) { return label(c).indexOf(name) >= 0; })[0] || null;
+    }
+    var bare = wanted.replace(/^(?:chatgpt|codex)\s+/, '').replace(/\s+(?:chat|session|task|thread)$/, '');
+    var chat = byName(wanted) || (bare !== wanted && bare && byName(bare));
+    if (chat) return chat;
+    if (!found.chats.length) throw PluginError('PLUGIN_UNAVAILABLE', 'No Codex chats found.');
+    var names = found.chats.slice(0, 8).map(function (c) { return '"' + (c.nickname || c.label) + '"'; }).join(', ');
+    // Control characters replaced: the message is logged.
+    var said = query.trim().slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
+    throw PluginError('INVALID_ARGS', 'No Codex chat matches "' + said + '". Choose one of: ' + names + '.');
   }
 
   async function send(args) {

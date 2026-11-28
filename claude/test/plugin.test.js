@@ -196,15 +196,25 @@ test('nicknames move between sessions, can be cleared, and reject oversized name
   await f.config({type:'save_session',session_id:'code:'+CODE,nickname:''});
   assert.equal((await f.config({type:'list',kind:'code'})).sessions[0].nickname,'');
 });
-test('title routing searches both kinds and all pages; ambiguous matches never send',async()=>{
+test('title routing searches both kinds and all pages, skips archived, and picks the latest message on a tie',async()=>{
   const f=fixture();await f.connect();
   assert.equal((await f.action('send_to_agent',{chat_id:'planning',message:'hello'})).session_id,'chat:'+CHAT);
+  f.routes['GET '+BASE+'/chat_conversations?limit=100']=()=>json([{...chat(),updated_at:'2026-11-28T10:00:00Z'}]);
   f.routes['GET /v1/code/sessions?limit=100']=()=>json({data:[],next_cursor:'next'});
-  f.routes['GET /v1/code/sessions?limit=100&cursor=next']=()=>json({data:[{id:CODE,title:'Planning too'}]});
-  const before=posts(f).length;
-  assert.equal((await f.action('send_to_agent',{chat_id:'planning',message:'hello'})).code,'INVALID_ARGS');
-  assert.equal(posts(f).length,before);
+  // updated_at is newer than the chat but last_event_at (the last message) is older: the chat wins.
+  f.routes['GET /v1/code/sessions?limit=100&cursor=next']=()=>json({data:[{id:CODE,title:'Planning too',last_event_at:'2026-11-28T09:00:00Z',updated_at:'2026-11-28T11:00:00Z'},
+    {id:'cse_arch',title:'Planning archived',status:'archived',last_event_at:'2026-11-28T12:00:00Z'}]});
+  assert.equal((await f.action('send_to_agent',{chat_id:'planning',message:'hello'})).session_id,'chat:'+CHAT);
+  f.routes['GET '+BASE+'/chat_conversations?limit=100']=()=>json([{...chat(),updated_at:'2026-11-28T08:00:00Z'}]);
+  assert.equal((await f.action('send_to_agent',{chat_id:'planning',message:'hello'})).session_id,'code:'+CODE);
   assert.equal((await f.action('send_to_agent',{chat_id:'Planning too',message:'hello'})).session_id,'code:'+CODE);
+  // Archived sessions and chats are never found by name.
+  const before=posts(f).length;
+  assert.match((await f.action('send_to_agent',{chat_id:'Planning archived',message:'hello'})).message,/No Claude chat matches/);
+  f.routes['GET '+BASE+'/chat_conversations?limit=100']=()=>json([{...chat(),is_archived:true}]);
+  f.routes['GET /v1/code/sessions?limit=100&cursor=next']=()=>json({data:[]});
+  assert.match((await f.action('send_to_agent',{chat_id:'planning',message:'hello'})).message,/No Claude chat matches/);
+  assert.equal(posts(f).length,before);
 });
 test('nickname ambiguity and malformed destinations fail without sending',async()=>{
   const f=fixture();await f.connect();
@@ -578,14 +588,11 @@ test('"tell the <name> session to <prompt>" with no chat_id routes by name, not 
   }
   // Not a named destination: the whole message goes to the default (Duet here), untouched.
   for(const message of ['ask about the login session bug','tell the team chat we are late','tell Claude session to run pwd',
-    'tell Claude Code session to run pwd','tell the new chat to run pwd','tell '+' '.repeat(16000-6)+'x']){
+    'tell Claude Code session to run pwd','tell the new chat to run pwd','tell the session to run pwd','tell '+' '.repeat(16000-6)+'x']){
     f.calls.length=0;const r=await f.action('send_to_agent',{message});assert.equal(r.session_id,'duet:main',message);assert.equal(sent(),message+' ⌚');
   }
-  // A named session that matches nothing, or more than one chat, fails without sending.
-  f.routes['GET '+BASE+'/chat_conversations?limit=100']=()=>json([{...chat(),name:'chat app notes'}]);
-  for(const message of ['tell the nowhere session to run pwd','tell the chat app session to run pwd']){
-    f.calls.length=0;assert.equal((await f.action('send_to_agent',{message})).code,'INVALID_ARGS',message);assert.equal(posts(f).length,0);
-  }
+  // A named session that matches nothing fails without sending.
+  f.calls.length=0;assert.equal((await f.action('send_to_agent',{message:'tell the nowhere session to run pwd'})).code,'INVALID_ARGS');assert.equal(posts(f).length,0);
   // An explicit chat_id wins; the message is sent untouched.
   f.calls.length=0;const r=await f.action('send_to_agent',{chat_id:'code:'+CODE,message:'tell the chat app session to run pwd'});
   assert.equal(r.session_id,'code:'+CODE);assert.equal(sent(),'tell the chat app session to run pwd ⌚');
@@ -599,8 +606,9 @@ test('a spoken chat_id like "Claude chat app session" falls back to "chat app" o
   for(const chat_id of ['Claude chat app','claude code chat app session','chat app session']) assert.equal(await to(chat_id),'code:'+CODE,chat_id);
   // The full name wins when it matches: "Claude plugin" stays on its one title, not every "plugin".
   assert.equal(await to('Claude plugin'),'code:cse_other');
-  // Bare "plugin" matches two titles, so it is ambiguous, not a guess.
-  assert.match(await to('Claude plugin session'),/Multiple/);
+  // Bare "plugin" matches two titles: the one with the latest message wins.
+  f.routes['GET /v1/code/sessions?limit=100']=()=>json({data:codes.map(([id,title])=>({id,title,last_event_at:id==='cse_plug'?'2026-11-28T12:00:00Z':'2026-11-28T11:00:00Z'})),next_cursor:null});
+  assert.equal(await to('Claude plugin session'),'code:cse_plug');
   // Full-name title beats a bare nickname; full-name nickname beats everything; bare nicknames come before bare titles.
   await f.config({type:'save_session',session_id:'code:cse_plug',nickname:'chat app'});
   assert.equal(await to('Claude chat app'),'code:cse_plug','bare exact nickname beats bare title');
@@ -611,4 +619,10 @@ test('a spoken chat_id like "Claude chat app session" falls back to "chat app" o
   assert.equal(await to('Claude chat app'),'code:cse_other');
   // The no-match error names what was searched, capped and without control characters.
   assert.equal(await to('nothing\nFORGED: x'+'y'.repeat(80)),'No Claude chat matches "nothing FORGED: x'+'y'.repeat(43)+'". Choose one from agent/chats or in settings.');
+});
+test('agent/chats leaves out archived chats and Code sessions',async()=>{
+  const f=fixture({['GET '+BASE+'/chat_conversations?limit=100']:()=>json([chat(),{...chat(),uuid:OTHER,name:'Old',is_archived:true}]),
+    'GET /v1/code/sessions?limit=100':()=>json({data:[{id:CODE,title:'CoreApp'},{id:'cse_arch',title:'Done',status:'archived'}],next_cursor:null})});
+  await f.connect();
+  assert.deepEqual([...(await f.source('chats')).instances.map(i=>i.instanceId)].sort(),['chat:'+CHAT,'code:'+CODE].sort());
 });

@@ -906,3 +906,37 @@ test('new task regressions: hyphenated words are ordinary messages, spoken reque
   assert.equal(queued.threadId, 'th-live');
   assert.equal(queued.input[0].text, 'fix the build ⌚');
 });
+
+test('"tell the <name> session to <prompt>" routes by name; spoken names drop "Codex" and "session"; ties go to the latest', async () => {
+  const f = fixture({ WebSocket: relay(threads), routes: cloudTasks });
+  await f.signIn();
+  await f.enroll();
+  const sent = async (args) => { const r = await f.run('send_to_agent', args); return r.ok ? [r.text, JSON.parse(r.semanticResult).text] : r.message; };
+  const live = 'Sent to Codex session "Index feed polish" on taz-runner.';
+  assert.deepEqual(await sent({ message: 'Tell Codex feed polish session to run the tests' }), [live, 'run the tests ⌚']);
+  assert.deepEqual(await sent({ message: 'ask the feed polish chat: ./run.sh -1' }), [live, './run.sh -1 ⌚']);
+  for (const chat_id of ['Codex feed polish session', 'codex index feed polish', 'feed polish thread'])
+    assert.deepEqual(await sent({ message: 'go', chat_id }), [live, 'go ⌚'], chat_id);
+  // "fix" matches "Fix login" (10 minutes ago) and "fix the BLE reconnect bug" (2 hours ago): the latest wins.
+  assert.deepEqual(await sent({ message: 'go', chat_id: 'fix' }), ['Sent a follow-up to Codex Cloud task "Fix login".', 'go ⌚']);
+  // Archived tasks are never found by name; the miss names what was searched, without control characters.
+  assert.match(await sent({ message: 'go', chat_id: 'Old' }), /^No Codex chat matches "Old"/);
+  assert.match(await sent({ message: 'tell the nowhere session to go' }), /^No Codex chat matches "nowhere"/);
+  assert.match(await sent({ message: 'go', chat_id: 'a\nFORGED' }), /^No Codex chat matches "a FORGED"/);
+  // Not a named destination: the message is not cut and no chat is searched by name.
+  for (const message of ['ask about the feed polish session bug', 'tell Codex session to go', 'tell the new task to go', 'tell the session to go'])
+    assert.doesNotMatch(String(await sent({ message })), /No Codex chat matches|feed polish"/, message);
+});
+
+test('several nicknames containing the name still refuse rather than pick the newest', async () => {
+  const f = fixture({ WebSocket: relay(threads), routes: cloudTasks });
+  await f.signIn();
+  await f.enroll();
+  const chats = await chatsOf(f);
+  await f.configure({ type: 'codex_chat_save', chat: chats.find((c) => c.id === 'th-old'), nickname: 'work one' });
+  await f.configure({ type: 'codex_chat_save', chat: chats.find((c) => c.id === 'th-live'), nickname: 'work two' });
+  const r = await f.run('send_to_agent', { message: 'go', chat_id: 'work' });
+  assert.equal(r.code, 'INVALID_ARGS');
+  assert.match(r.message, /More than one Codex chat nickname matches "work"/);
+  assert.equal((await f.run('send_to_agent', { message: 'go', chat_id: 'Codex work two session' })).text, 'Sent to Codex session "Index feed polish" on taz-runner.');
+});

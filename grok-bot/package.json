@@ -1,7 +1,7 @@
 {
   "name": "grok-bot",
   "author": "Core Devices",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -72,7 +72,7 @@
       "actions": [
         {
           "name": "send_to_agent",
-          "description": "Send the user’s message to one of their Grok Bots. Use when the user says \"tell Grok Bot …\" or names a bot or nickname (e.g. \"send to work …\"). chat_id is an instanceId from agent/chats, a nickname or a bot name; omit it to use the default bot chosen in settings. Returns a delivery receipt, not the bot's answer; use read_grok_bot later for its reply. Do not automatically retry an uncertain delivery.",
+          "description": "Send the user’s message to one of their Grok Bots. Use when the user says \"tell Grok Bot …\" or names a bot or nickname (e.g. \"send to work …\"). chat_id is an instanceId from agent/chats, a nickname or a bot name; omit it to use the default bot chosen in settings. Returns a delivery receipt, not the bot's answer; use read_grok_bot later for its reply. Do not automatically retry an uncertain delivery. When the user names a bot (\"tell the work bot to ...\"), put that name in chat_id and only the request in message.",
           "parameters": {
             "type": "object",
             "properties": {
