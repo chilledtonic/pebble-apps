@@ -1,3 +1,7 @@
+## 0.5.5
+
+- "Send a message to the chat app Claude session …" asks the Pebble app more clearly to send to "chat app" instead of dropping the name and sending to the default destination (Claude Duet).
+
 ## 0.5.4
 
 - Finding a chat by name skips archived chats and Code sessions, and agent/chats no longer lists them. When several titles match, the one with the latest message wins instead of the send failing.

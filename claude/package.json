@@ -1,7 +1,7 @@
 {
   "name": "claude",
   "author": "Core Devices",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -79,14 +79,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 16000,
-                "description": "What to tell Claude, without the \"tell Claude\" instruction itself."
+                "description": "What to tell Claude, without the \"tell Claude\" instruction itself. If that instruction names a chat or session (\"send a message to the chat app session\"), put the name in chat_id; never drop it."
               },
               "chat_id": {
                 "type": [
                   "string",
                   "null"
                 ],
-                "description": "Name a chat to send there: its instanceId from agent/chats, its nickname, or part of its title. Use \"new task\" when the user asks to start a new task, session or Claude Code chat; \"new\" to start a new chat. Omit to follow settings (a new Claude chat or the default chat). With Duet selected in settings, \"duet\" or \"duet:main\" sends to its main conversation."
+                "description": "The chat or session the user named, if any (\"the chat app Claude session\" is \"chat app\"). Name a chat to send there: its instanceId from agent/chats, its nickname, or part of its title. Use \"new task\" when the user asks to start a new task, session or Claude Code chat; \"new\" to start a new chat. Omit to follow settings (a new Claude chat or the default chat). With Duet selected in settings, \"duet\" or \"duet:main\" sends to its main conversation."
               }
             },
             "required": [
