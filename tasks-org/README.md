@@ -21,3 +21,4 @@ Create a task in the tasks.org app. Use instanceId from the reminders/list sourc
 Read by Index and agents; `instanceId` values in the functions above come from these.
 
 - `reminders/list`: name, destination, url
+- `reminders/configured`: name, configured

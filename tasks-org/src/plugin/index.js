@@ -152,6 +152,20 @@ async function configurationStatus() {
 }
 
 Pebble.registerSourceHandler(async function (request, respond) {
+  if (request.category === 'reminders' && request.item === 'configured') {
+    var configured = (await configurationStatus()).configured;
+    respond.data({
+      validUntilMs: Date.now() + 60 * 1000,
+      instances: [{
+        instanceId: 'tasks-org',
+        properties: {
+          name: shortText('Tasks.org'),
+          configured: { boolean: { value: configured }, shortText: { text: configured ? 'Connected' : 'Not connected' } },
+        },
+      }],
+    });
+    return;
+  }
   if (request.category !== 'reminders' || request.item !== 'list') {
     console.error('Unsupported source: ' + request.category + '/' + request.item);
     respond.error('INVALID_REQUEST', 'Unsupported tasks.org source.');
@@ -315,7 +329,7 @@ Pebble.registerConfigHandler(function (message, respond) {
           }
           localStorage.setItem(DESTINATION_ID_KEY, chosen.id);
           localStorage.setItem(DESTINATION_TITLE_KEY, chosen.title);
-          Pebble.refreshSources(['reminders/list']);
+          Pebble.refreshSources(['reminders/list', 'reminders/configured']);
           respond({ configured: true, ready: true, selectedListId: chosen.id, selectedListTitle: chosen.title });
         } catch (error) {
           respond({ error: userFacingError(error, 'save the destination').message });
@@ -324,7 +338,7 @@ Pebble.registerConfigHandler(function (message, respond) {
       case 'useSystemDefault':
         localStorage.removeItem(DESTINATION_ID_KEY);
         localStorage.removeItem(DESTINATION_TITLE_KEY);
-        Pebble.refreshSources(['reminders/list']);
+        Pebble.refreshSources(['reminders/list', 'reminders/configured']);
         respond({ configured: true, ready: true, selectedListId: null, selectedListTitle: null });
         return;
       default:

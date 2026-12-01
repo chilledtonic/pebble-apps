@@ -1,7 +1,7 @@
 {
   "name": "tasks-org",
   "author": "Core Devices",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "pebble": {
     "displayName": "Tasks.org",
     "uuid": "05d91712-e6fa-4a67-a4ab-be5bb284b87e",
@@ -29,6 +29,24 @@
           "supportsMultiple": true,
           "callerPermissions": [],
           "suggestedRefreshIntervalSec": 300
+        },
+        {
+          "category": "reminders",
+          "items": [
+            "configured"
+          ],
+          "properties": {
+            "name": [
+              "shortText"
+            ],
+            "configured": [
+              "boolean",
+              "shortText"
+            ]
+          },
+          "supportsMultiple": false,
+          "callerPermissions": [],
+          "suggestedRefreshIntervalSec": 60
         }
       ],
       "actions": [
