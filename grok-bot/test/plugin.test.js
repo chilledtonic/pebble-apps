@@ -113,12 +113,27 @@ test("refuses to send when the box lookup used up the time budget", async () => 
   Date.now = () => realNow() + skew;
   try {
     let lookups = 0;
-    // Sign-in is quick; the send's box lookup then takes 15s of the 18s budget.
+    // Sign-in is quick; the send's box lookup then takes 15s of the 19s budget.
     const slow = fakeGrokBot({ onEnsure: () => (lookups++ > 0 ? (skew += 15000) : 0) });
     const service = await connected(slow);
     const err = await service.action({ action: "send_to_agent", args: { message: "x" } }).catch((e) => e);
     assert.match(safeError(err).message, /not sent/);
     assert.ok(!slow.calls.some((c) => c.url.endsWith("/SendGrokBotUserMessage")));
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("sends after a cold box lookup that takes 10.5s (MOB-18002)", async () => {
+  const realNow = Date.now;
+  let skew = 0;
+  Date.now = () => realNow() + skew;
+  try {
+    let lookups = 0;
+    const cold = fakeGrokBot({ onEnsure: () => (lookups++ > 0 ? (skew += 10500) : 0) });
+    const service = await connected(cold);
+    const sent = await service.action({ action: "send_to_agent", args: { message: "x" } });
+    assert.match(sent.text, /^Message sent to Ada/);
   } finally {
     Date.now = realNow;
   }

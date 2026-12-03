@@ -1,3 +1,8 @@
+## 0.4.3
+
+- Hold to speak could drop the message with "Grok Bot is responding slowly" when the Grok Bot computer was asleep (MOB-18002). Waking it takes about 10 seconds, and the plugin gave up on its own just before sending. It now allows for that wake-up and sends, leaving the send itself about 6 seconds of the app's 20 second limit.
+- Each send logs how long the wake-up and the bot list took, how much time was left, whether it sent, and the box's run state. The logs carry the message length only, never the text.
+
 ## 0.4.2
 
 - "Tell the work bot to deploy" now goes to the bot whose nickname or name matches "work", with only "deploy" as the message. Before, it went to the default bot with the whole sentence. It needs "to", ":" or "," after "bot", "chat" or "session"; "tell Grok Bot to …" still goes to the default bot.

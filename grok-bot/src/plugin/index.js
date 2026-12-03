@@ -16,13 +16,14 @@ var CLIENT_VERSION = "1.0.1";
 var BOX_URL = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.cursorvm\.com$/i;
 var MAX_MESSAGE = 16000;
 var MAX_NICKNAME = 40;
-// Whole-request budgets, under the host's limits (120s per send action, 60s per read).
-var SEND_BUDGET_MS = 18000;
+// Whole-request budgets, under the host's 20s limit per plugin request.
+var SEND_BUDGET_MS = 19000;
 var READ_BUDGET_MS = 18000;
 // The settings page's sign-in milestones, the only step names traceSignIn logs.
 var SIGN_IN_STEPS = ["cancelled", "opened", "timeout", "done"];
-// Below this much time left, a send is refused rather than risk an unknown delivery.
-var SEND_MIN_LEFT_MS = 8000;
+// Below this much time left, a send is refused rather than risk an unknown delivery. A cold box
+// takes ~9s to answer EnsureSandBox and ~10.5s with the bot list; 8000 here refused every such send (MOB-18002).
+var SEND_MIN_LEFT_MS = 5000;
 var HOSTS = ["cursor.sh", "cursorvm.com"];
 // Apps without Pebble.permissions fail a request to a domain the user hasn't allowed the same way
 // as a dead network, so there a failed request is all we know.
@@ -282,7 +283,10 @@ function createService(storage, fetch, cache) {
       else if (typeof port === "string") headers = cleanHeaders({ "x-anyrun-port-token": port });
     }
     var sent = Object.keys(headers).join(",") || "none";
-    console.log("Grok Bot box: EnsureSandBox fields " + fields + "; sending " + sent);
+    // runState (an enum name) tells a cold box from a slow network; anything else logs as its type.
+    var runState = typeof body.runState === "number" || (typeof body.runState === "string" && /^[A-Za-z_]{1,32}$/.test(body.runState))
+      ? body.runState : typeof body.runState;
+    console.log("Grok Bot box: EnsureSandBox fields " + fields + "; runState " + runState + "; sending " + sent);
     headers["content-type"] = "application/json";
     headers.authorization = "Bearer " + token;
     var call = function (method, args) {
@@ -531,12 +535,17 @@ function createService(storage, fetch, cache) {
   }
 
   async function send(args) {
-    var deadline = Date.now() + SEND_BUDGET_MS;
+    var started = Date.now();
+    var deadline = started + SEND_BUDGET_MS;
     var message = args && args.message;
+    // Lengths and timings only, never the text: says where a send that didn't arrive stopped.
+    console.log("Grok Bot send: message " + (typeof message === "string" ? message.length + " chars" : typeof message) +
+      ", chat_id " + (args && args.chat_id ? "set" : "none"));
     if (typeof message !== "string" || !message.trim() || message.length > MAX_MESSAGE)
       throw new PluginError("INVALID_ARGS", "Provide a message between 1 and 16,000 characters.");
     var state = required();
     var call = await box(state, deadline);
+    var boxed = Date.now();
     var chatId = args.chat_id;
     if (chatId !== undefined && chatId !== null && typeof chatId !== "string")
       throw new PluginError("INVALID_ARGS", "Name a Grok Bot.");
@@ -544,8 +553,12 @@ function createService(storage, fetch, cache) {
     var named = !(typeof chatId === "string" && chatId.trim()) && parseTellBot(message);
     if (named) { message = named.prompt; chatId = named.name; }
     var bot = await targetBot(call, state, chatId);
-    if (deadline - Date.now() < SEND_MIN_LEFT_MS)
+    var timing = "EnsureSandBox " + (boxed - started) + " ms, bot list " + (Date.now() - boxed) + " ms, " + (deadline - Date.now()) + " ms left";
+    if (deadline - Date.now() < SEND_MIN_LEFT_MS) {
+      console.error("Grok Bot send: not sent, too slow: " + timing);
       throw new PluginError("PLUGIN_UNAVAILABLE", "Grok Bot is responding slowly, so the message was not sent. Try again shortly.");
+    }
+    console.log("Grok Bot send: sending: " + timing + (named ? "; named bot from message" : ""));
     var clientNonce = nonce();
     var sent;
     try {
@@ -563,6 +576,7 @@ function createService(storage, fetch, cache) {
       uncertain.cause = e;
       throw uncertain;
     }
+    console.log("Grok Bot send: answered after " + (Date.now() - started) + " ms" + (sent && sent.refusal ? ", refused" : ""));
     if (sent && sent.refusal)
       throw new PluginError("PLUGIN_UNAVAILABLE", bot.name + " did not accept the message, so it was not sent.");
     return {
