@@ -6,7 +6,7 @@ int g_count = -1;
 char g_message[64] = "Loading…";
 static int s_total = -1;
 
-static const char *MODE_LABELS[] = { "", "Off", "Heat", "Cool", "Eco", "Auto" };
+static const char *MODE_LABELS[] = { "", "Off", "Heat", "Cool", "Eco", "Heat·Cool" };
 
 const char *mode_label(int mode) {
   return mode >= 0 && mode < (int)ARRAY_LENGTH(MODE_LABELS) ? MODE_LABELS[mode] : "";

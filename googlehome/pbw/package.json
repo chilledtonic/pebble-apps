@@ -1,7 +1,7 @@
 {
   "name": "googlehome",
   "author": "Core Devices",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "keywords": [
     "pebble-app"
   ],
@@ -630,6 +630,7 @@
                 "enum": [
                   "heat",
                   "cool",
+                  "heatcool",
                   "eco",
                   "off"
                 ]

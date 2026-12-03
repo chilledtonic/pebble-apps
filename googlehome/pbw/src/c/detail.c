@@ -332,7 +332,33 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
 #endif
 }
 
-static const uint8_t NEXT_MODE[] = { MODE_HEAT, MODE_HEAT, MODE_COOL, MODE_ECO, MODE_OFF, MODE_OFF };
+// Mode opens a list of every mode, so Heat·Cool is one press away instead of a cycle.
+static void mode_chosen(ActionMenu *menu, const ActionMenuItem *item, void *ctx) {
+  int index = device_index_of_key(s_key);
+  if (index < 0) return;
+  int mode = (int)action_menu_item_get_action_data(item);
+  g_devices[index].mode = mode;
+  send_action(s_key, OP_MODE, mode);
+  if (s_shown) menu_layer_reload_data(s_menu);
+}
+
+static void mode_menu_closed(ActionMenu *menu, const ActionMenuItem *item, void *ctx) {
+  action_menu_hierarchy_destroy(action_menu_get_root_level(menu), NULL, NULL);
+}
+
+static void mode_menu_open(void) {
+  static const uint8_t modes[] = { MODE_HEAT, MODE_COOL, MODE_AUTO, MODE_ECO, MODE_OFF };
+  ActionMenuLevel *root = action_menu_level_create(ARRAY_LENGTH(modes));
+  for (unsigned i = 0; i < ARRAY_LENGTH(modes); i++) {
+    action_menu_level_add_action(root, mode_label(modes[i]), mode_chosen, (void *)(int)modes[i]);
+  }
+  action_menu_open(&(ActionMenuConfig) {
+    .root_level = root,
+    .colors = { .background = PBL_IF_COLOR_ELSE(GColorDarkGray, GColorWhite), .foreground = PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack) },
+    .align = ActionMenuAlignCenter,
+    .did_close = mode_menu_closed,
+  });
+}
 
 static void select_click(MenuLayer *m, MenuIndex *index, void *ctx) {
   Device *d = dev();
@@ -348,10 +374,7 @@ static void select_click(MenuLayer *m, MenuIndex *index, void *ctx) {
     case ROW_CTEMP: level_push(OP_CTEMP); return;
     case ROW_VOLUME: level_push(OP_VOLUME); return;
     case ROW_SETPT: level_push(OP_SETPT); return;
-    case ROW_MODE:
-      d->mode = NEXT_MODE[d->mode < ARRAY_LENGTH(NEXT_MODE) ? d->mode : 0];
-      schedule_send(s_key, OP_MODE, d->mode);
-      break;
+    case ROW_MODE: mode_menu_open(); return;
     case ROW_LOCK:
       if (d->flags & FLAG_LOCKED) {
         if (unlock_armed()) {

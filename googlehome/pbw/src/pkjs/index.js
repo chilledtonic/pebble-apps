@@ -22,7 +22,7 @@ var FLAG = {
   CAN_LOCK: 128, CAN_THERMO: 256, LOCKED: 512, FAHRENHEIT: 1024, CAN_SCENE: 2048
 };
 var MODES = ['', 'off', 'heat', 'cool', 'eco', 'heatcool'];
-var MODE_LABEL = ['', 'Off', 'Heat', 'Cool', 'Eco', 'Auto'];
+var MODE_LABEL = ['', 'Off', 'Heat', 'Cool', 'Eco', 'Heat·Cool'];
 
 var devices = [];      // sorted: { id, name, room, kind, caps, state... }
 var sentRows = [];     // JSON of each row sent and not known to have failed, to skip unchanged ones
