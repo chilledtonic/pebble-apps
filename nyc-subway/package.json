@@ -1,0 +1,95 @@
+{
+  "name": "nyc-subway",
+  "author": "Core Devices LLC",
+  "version": "0.2.4",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "pebble": {
+    "displayName": "NYC Subway",
+    "uuid": "0b870445-e919-4dad-bcd0-a41d7cbdd614",
+    "sdkVersion": "3",
+    "manifestVersion": 2,
+    "enableMultiJS": true,
+    "targetPlatforms": ["basalt", "chalk", "diorite", "emery", "flint", "gabbro"],
+    "watchapp": {
+      "watchface": false
+    },
+    "usesPermissions": [
+      {
+        "name": "Location",
+        "reason": "To find the subway stations near you",
+        "required": true
+      },
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": ["api-endpoint.mta.info"]
+        },
+        "reason": "To get live train times from the MTA",
+        "required": true
+      }
+    ],
+    "messageKeys": ["INDEX", "TOTAL", "ROWS", "STATUS", "TEXT_SIZE", "AGE", "LOC_AGE", "LOCATING", "STOPS", "STOP_LIST", "A_INDEX", "A_TOTAL", "A_STATION", "A_ROUTES", "A_TITLE", "A_TEXT", "A_KIND"],
+    "resources": {
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        }
+      ]
+    },
+    "plugin": {
+      "description": "Live NYC subway departures from the stations near the phone (an entrance within 800 m, else just the nearest; at most 5), from the MTA's realtime feeds (those of the lines timetabled at those stations). Stations joined by passageways are one station with their other names, or separate (a setting). One instance per station, line and direction, nearest station first: the line, the direction (as the station signs it, e.g. Manhattan or Uptown), the station, how far its nearest entrance is and the walk there plus a minute to the platform (none within 150 m of a platform, which is inside the station), the next departures (30 minutes ahead by default, a setting), the next train's later stops and when the times were downloaded. Distances are in the user's units. Alerts are a second item: one instance per MTA alert and nearby station it affects (it names one of the station's stops, or names none and is on one of its lines), happening now or planned for the rest of today, unplanned first.",
+      "script": "src/plugin/index.js",
+      "sources": [
+        {
+          "category": "transit",
+          "items": ["departures"],
+          "properties": {
+            "name": ["longText"],
+            "route": ["shortText"],
+            "direction": ["longText"],
+            "station": ["longText"],
+            "other_names": ["longText"],
+            "distance": ["numericValue", "shortText"],
+            "walk_time": ["numericValue", "shortText"],
+            "next_departure": ["timestamp", "shortText"],
+            "departures": ["series.timestamp", "series.shortText"],
+            "next_stops": ["series.timestamp", "series.shortText"],
+            "updated": ["timestamp"],
+            "located": ["timestamp"],
+            "locating": ["boolean"]
+          },
+          "supportsMultiple": true,
+          "callerPermissions": ["Location"],
+          "suggestedRefreshIntervalSec": 30
+        },
+        {
+          "category": "transit",
+          "items": ["alert"],
+          "properties": {
+            "name": ["longText"],
+            "station": ["longText"],
+            "routes": ["shortText", "longText"],
+            "title": ["longText"],
+            "text": ["longText"],
+            "planned": ["boolean"],
+            "start": ["timestamp"],
+            "end": ["timestamp"]
+          },
+          "supportsMultiple": true,
+          "callerPermissions": ["Location"],
+          "suggestedRefreshIntervalSec": 60
+        }
+      ],
+      "actions": []
+    },
+    "configPage": "src/config.html"
+  }
+}

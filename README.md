@@ -58,6 +58,7 @@ Each plugin has `src/icon.svg`: one 1.6px line on a 24×24 grid, round caps, no 
 | `met-weather` | MET Norway Weather |
 | `muse` | Muse |
 | `notion` | Notion |
+| `nyc-subway` | NYC Subway (watchapp) |
 | `obsidian` | Obsidian/Markdown Notes |
 | `plugin-test` | Dashboard (Plugin Demo) (watchapp) |
 | `remember-the-milk` | Remember The Milk |
