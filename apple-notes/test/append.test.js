@@ -87,3 +87,43 @@ test("a fetch the user hasn't allowed fails like a dead network and answers from
   assert.equal(result.status, 0);
   assert.equal(T.pluginError(result).message, 'Apple Notes doesn\'t have permission to connect to icloud.com. Turn on "Connect to icloud.com" in Apple Notes\'s Permissions.');
 });
+
+test("mergeSetCookie rotates multiple comma-joined Set-Cookie headers across Expires commas", () => {
+  const session = {
+    cookie: "X-APPLE-WEBAUTH-TOKEN=old1; X-APPLE-WEBAUTH-VALIDATE=old2; X-APPLE-WEBAUTH-HSA-TRUST=keep",
+    clientId: "CID",
+    clientBuildNumber: "2624Build27",
+    clientMasteringNumber: "2624Build27",
+    capturedAt: "2026-12-09T00:00:00.000Z",
+  };
+  const setCookie =
+    '  X-APPLE-WEBAUTH-TOKEN="v=2,t=new1=="; Domain=.icloud.com; Path=/; Expires=Thu, 10 Dec 2026 00:00:00 GMT; Secure; HttpOnly, ' +
+    'X-APPLE-WEBAUTH-VALIDATE="v=2:t=new2=="; Domain=.icloud.com; Path=/; Secure; HttpOnly';
+  const rotated = T.mergeSetCookie(session, setCookie);
+  assert.equal(
+    rotated.cookie,
+    'X-APPLE-WEBAUTH-TOKEN="v=2,t=new1=="; X-APPLE-WEBAUTH-VALIDATE="v=2:t=new2=="; X-APPLE-WEBAUTH-HSA-TRUST=keep',
+  );
+});
+
+test("421 from /validate maps to an actionable reconnect prompt", async () => {
+  context.fetch = async () => ({
+    ok: false,
+    status: 421,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ error: "Invalid global session" }),
+  });
+  const auth = await T.checkAuthentication({
+    cookie: "X-APPLE-WEBAUTH-TOKEN=dead",
+    clientId: "CID",
+    clientBuildNumber: "2624Build27",
+    clientMasteringNumber: "2624Build27",
+    capturedAt: "2026-12-09T00:00:00.000Z",
+  });
+  assert.equal(auth.ok, false);
+  assert.equal(auth.authRequired, true);
+  assert.equal(auth.error, "Apple Notes signed out of iCloud. Open Apple Notes settings and sign in again.");
+  const err = T.pluginError(auth);
+  assert.equal(err.code, "AUTH_REQUIRED");
+  assert.equal(err.message, auth.error);
+});

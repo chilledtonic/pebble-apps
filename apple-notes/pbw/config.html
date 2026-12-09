@@ -40,6 +40,7 @@
   <div id="connectRow" class="row">
     <button id="apple-sign-in">Sign in with Apple/iCloud</button>
   </div>
+  <p id="keep-signed-in-hint" class="hint">Check “Keep me signed in” during Apple sign-in so your session lasts longer.</p>
 
   <section id="destination" class="hidden">
     <h2>How incoming notes save</h2>
@@ -68,6 +69,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var signInPending = false;
   var notesPending = false;
+  var uiEpoch = 0;
   var destinationState = { mode: 'create', recordName: null, title: null, placement: 'bottom' };
   function send(message) { return Pebble.sendMessage('plugin', message); }
   function say(text) { $('status').textContent = text; }
@@ -79,6 +81,7 @@
     $('account').textContent = configured && result ? 'Connected as ' + accountLabel(result) + '.' : '';
     $('account').className = configured && result ? '' : 'hidden';
     $('connectRow').className = configured ? 'row hidden' : 'row';
+    $('keep-signed-in-hint').className = configured ? 'hint hidden' : 'hint';
     $('disconnect').className = configured ? 'secondary' : 'secondary hidden';
     $('destination').className = configured ? '' : 'hidden';
   }
@@ -139,11 +142,17 @@
   async function refreshNotes() {
     if (notesPending) return;
     notesPending = true;
+    var epoch = uiEpoch;
     $('target-note').disabled = true;
     try {
       say('Loading your 10 most recent Apple Notes…');
       var result = await send({ type: 'listNotes' });
+      if (epoch !== uiEpoch) return;
       if (result.error) {
+        if (result.authRequired) {
+          showConfigured(false);
+          $('disconnect').className = 'secondary';
+        }
         say(result.error);
         return;
       }
@@ -157,20 +166,40 @@
   }
 
   async function refresh() {
+    var epoch = ++uiEpoch;
     var result = await send({ type: 'status' });
-    showConfigured(result.configured, result);
+    if (epoch !== uiEpoch) return;
     if (!result.configured) {
+      showConfigured(false);
       say('Sign in with Apple/iCloud to connect.');
       return;
     }
+    showConfigured(true, result);
     showDestination(result.destination);
+    say('Checking iCloud connection…');
+    var verified = await send({ type: 'verify' });
+    if (epoch !== uiEpoch) return;
+    if (verified.error) {
+      if (verified.authRequired) {
+        showConfigured(false);
+        $('disconnect').className = 'secondary';
+      } else {
+        showConfigured(true, result);
+      }
+      say(verified.error);
+      return;
+    }
+    showConfigured(true, verified);
     if (result.destination && usesNote(result.destination.mode)) await refreshNotes();
-    say(result.ready ? 'Connected as ' + accountLabel(result) + '.' : 'Session saved but Apple Notes is not ready.');
+    if (epoch !== uiEpoch) return;
+    say('Connected as ' + accountLabel(verified) + '.');
   }
 
   async function saveSession(sessionJson) {
+    var epoch = ++uiEpoch;
     say('Verifying the iCloud session with Apple…');
     var result = await send({ type: 'setSession', sessionJson: sessionJson });
+    if (epoch !== uiEpoch) return false;
     if (result.error) {
       say(result.error);
       return false;
@@ -178,6 +207,7 @@
     showConfigured(true, result);
     showDestination(result.destination);
     if (result.destination && usesNote(result.destination.mode)) await refreshNotes();
+    if (epoch !== uiEpoch) return true;
     say('Connected as ' + accountLabel(result) + '. New notes will go to Apple Notes.');
     return true;
   }
@@ -191,12 +221,14 @@
     return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
   }
 
-  // The cookies iCloud's Notes web app holds once Notes has loaded, minus per-account-named ones.
+  // The cookies iCloud's Notes web app holds once Notes has loaded; allCookies also captures
+  // per-account and trust cookies (e.g. X-APPLE-WEBAUTH-HSA-TRUST, X_APPLE_WEB_KB-*).
   var ICLOUD_AUTH_COOKIES = [
     'X-APPLE-WEBAUTH-USER', 'X-APPLE-WEBAUTH-TOKEN', 'X-APPLE-DS-WEB-SESSION-TOKEN',
     'X-APPLE-WEBAUTH-PCS-Notes', 'X-APPLE-WEBAUTH-PCS-Cloudkit',
     'X-APPLE-WEBAUTH-LOGIN', 'X-APPLE-WEBAUTH-VALIDATE', 'X-APPLE-WEB-ID',
   ];
+  var ICLOUD_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15';
 
   $('apple-sign-in').onclick = async function () {
     if (signInPending) return;
@@ -213,6 +245,8 @@
           url: 'https://www.icloud.com/notes/',
           cookies: ICLOUD_AUTH_COOKIES,
           domain: 'icloud.com',
+          allCookies: true,
+          userAgent: ICLOUD_USER_AGENT,
         });
       } catch (error) {
         say('Apple/iCloud sign-in could not start: ' + (error && error.message ? error.message : String(error)));
@@ -222,9 +256,16 @@
         say('Apple/iCloud sign-in was cancelled.');
         return;
       }
+      var names = ICLOUD_AUTH_COOKIES.slice();
+      Object.keys(cookies).forEach(function (name) {
+        if (names.indexOf(name) === -1) names.push(name);
+      });
       var captured = {
         session: {
-          cookie: ICLOUD_AUTH_COOKIES.map(function (name) { return name + '=' + cookies[name]; }).join('; '),
+          cookie: names
+            .filter(function (name) { return typeof cookies[name] === 'string'; })
+            .map(function (name) { return name + '=' + cookies[name]; })
+            .join('; '),
           clientId: randomUuid().toUpperCase(),
           capturedAt: new Date().toISOString(),
         },
@@ -278,6 +319,7 @@
   };
 
   $('disconnect').onclick = async function () {
+    ++uiEpoch;
     await send({ type: 'disconnect' });
     showConfigured(false);
     showDestination({ mode: 'create', recordName: null, title: null, placement: 'bottom' });

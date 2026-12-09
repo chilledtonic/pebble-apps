@@ -102,6 +102,7 @@ var DEFAULT_CLIENT_BUILD_NUMBER = '2624Build27';
 var DEFAULT_CLIENT_MASTERING_NUMBER = '2624Build27';
 var PRIVATE_NOTES_ZONE = { zoneName: 'Notes' };
 var RECENT_NOTE_LIMIT = 10;
+var AUTH_EXPIRED_MESSAGE = 'Apple Notes signed out of iCloud. Open Apple Notes settings and sign in again.';
 
 function defaultDestination() {
   return { mode: 'create', recordName: null, title: null, placement: 'bottom' };
@@ -263,7 +264,7 @@ function mergeSetCookie(session, setCookie) {
   var values = {};
   ordered.forEach(function (pair) { values[pair[0]] = pair[1]; });
   var changed = false;
-  var matcher = /(?:^|,\s*)([A-Za-z0-9_.-]+)=([^;,]*)/g;
+  var matcher = /(?:^|,\s*)\s*([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|[^;,]*)/g;
   var match;
   while ((match = matcher.exec(String(setCookie))) !== null) {
     var name = match[1];
@@ -331,18 +332,26 @@ function checkAuthentication(session) {
     var rotated = mergeSetCookie(session, result.setCookie);
     var body = result.json;
     if (!result.ok) {
+      var authExpired = result.status === 401 || result.status === 403 || result.status === 421;
       return {
         ok: false,
         status: result.status,
-        error: body && typeof body.error === 'string' ? body.error :
-          (result.status ? 'Apple returned HTTP ' + result.status + '.' : 'Could not reach iCloud.'),
+        authRequired: authExpired,
+        error: authExpired ? AUTH_EXPIRED_MESSAGE :
+          (body && typeof body.error === 'string' ? body.error :
+            (result.status ? 'Apple returned HTTP ' + result.status + '.' : 'Could not reach iCloud.')),
       };
     }
     if (!body || !body.dsInfo) {
       return { ok: false, status: result.status, error: 'iCloud returned an unexpected authentication response.' };
     }
     if (body.hsaChallengeRequired === true || body.dsInfo.hsaChallengeRequired === true) {
-      return { ok: false, status: result.status, error: 'Apple sign-in still requires 2FA.' };
+      return {
+        ok: false,
+        status: result.status,
+        authRequired: true,
+        error: 'Apple sign-in still requires 2FA.',
+      };
     }
     var dsid = typeof body.dsInfo.dsid === 'string' ? body.dsInfo.dsid : '';
     var appleId = typeof body.dsInfo.appleId === 'string' ? body.dsInfo.appleId : '';
@@ -964,11 +973,17 @@ async function appendToNote(current, destination, incoming, expectedGeneration) 
 
 function pluginError(result) {
   console.error('Apple Notes request failed: HTTP ' + result.status);
+  if (result.stale) {
+    return { code: 'AUTH_REQUIRED', message: result.error || AUTH_EXPIRED_MESSAGE };
+  }
   if (
-    result.status === 401 || result.status === 403 || result.status === 421 ||
+    result.authRequired === true || result.status === 401 || result.status === 403 || result.status === 421 ||
     /AUTH|NOT_AUTHENTICATED|SESSION/i.test(String(result.serverErrorCode || ''))
   ) {
-    return { code: 'AUTH_REQUIRED', message: result.error || 'Apple authorization expired.' };
+    var message = result.authRequired === true && result.status !== 401 && result.status !== 403 && result.status !== 421
+      ? (result.error || AUTH_EXPIRED_MESSAGE)
+      : AUTH_EXPIRED_MESSAGE;
+    return { code: 'AUTH_REQUIRED', message: message };
   }
   if (result.status === 429 || /THROTTL|RATE_LIMIT/i.test(String(result.serverErrorCode || ''))) {
     return { code: 'RATE_LIMITED', message: result.error || 'Apple Notes rate limit reached.' };
@@ -1184,7 +1199,10 @@ Pebble.registerConfigHandler(async function (message, respond) {
         requireSession: true,
       });
       if (!checked.ok) {
-        respond({ error: checked.error, authRequired: true });
+        respond({
+          error: checked.error,
+          authRequired: checked.authRequired === true || checked.stale === true,
+        });
         return;
       }
       Pebble.refreshSources(DESTINATION_SOURCES);
@@ -1204,14 +1222,17 @@ Pebble.registerConfigHandler(async function (message, respond) {
         requireSession: true,
       });
       if (!listAuth.ok) {
-        respond({ error: listAuth.error, authRequired: true });
+        respond({
+          error: listAuth.error,
+          authRequired: listAuth.authRequired === true || listAuth.stale === true,
+        });
         return;
       }
       current = state();
       var listed = await fetchRecentNotes(current);
       if (!listed.ok) {
         var listError = pluginError(listed);
-        respond({ error: listError.message });
+        respond({ error: listError.message, authRequired: listError.code === 'AUTH_REQUIRED' });
         return;
       }
       if (!generationIsActive(listGeneration, true)) {
@@ -1276,5 +1297,7 @@ globalThis.__appleNotesPbwTest = {
   encodeNoteDocument: encodeNoteDocument,
   utf8: utf8,
   http: http,
+  mergeSetCookie: mergeSetCookie,
+  checkAuthentication: checkAuthentication,
   pluginError: pluginError,
 };
