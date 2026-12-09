@@ -15,24 +15,28 @@ const chat=()=>({uuid:CHAT,name:'Planning',model:'claude-test-model',current_lea
   {uuid:LEAF,sender:'assistant',content:[{type:'text',text:'reply'}],parent_message_uuid:HUMAN},
   {uuid:OTHER,sender:'assistant',text:'unselected branch',parent_message_uuid:HUMAN}]});
 const json=(value,status=200)=>({status,json:async()=>value,text:async()=>JSON.stringify(value)});
-function fixture(overrides={}) {
-  const calls=[],storage=new Map();let action,config,source;
+const MCP_SERVERS=BASE+'/mcp/remote_servers_with_connection';
+function fixture(overrides={}, nowFn) {
+  const calls=[],errors=[],storage=new Map();let action,config,source;
   const routes={
     'GET /api/organizations':()=>json([{uuid:ORG,name:'Personal'}]),
+    'GET /api/account':()=>json({settings:{}}),
+    ['GET '+MCP_SERVERS]:()=>json([]),
     ['GET '+BASE+'/chat_conversations?limit=100']:()=>json([chat()]),
     'GET /v1/code/sessions?limit=100':()=>json({data:[{id:CODE,title:'CoreApp'}],next_cursor:null}),
     ['GET '+DETAIL]:()=>json(chat()),
     ['GET '+CDETAIL]:()=>json({id:CODE,title:'CoreApp',status:'active',environment_kind:'bridge',connection_status:'connected'}),
     ['POST '+POST]:completionStream,
     ['POST '+CPOST]:()=>json({results:[{event_id:'evt-1',sequence_num:'3',duplicate:false}]}),...overrides};
-  const sandbox={Date,Uint8Array,Math,JSON,fetch:async(url,init)=>{
+  const Clock=nowFn?{now:nowFn,parse:Date.parse}:Date;
+  const sandbox={Date:Clock,Uint8Array,Math,JSON,console:{error:m=>errors.push(String(m))},fetch:async(url,init)=>{
     assert.ok(url.startsWith('https://claude.ai/'));const key=init.method+' '+url.slice('https://claude.ai'.length);
     calls.push({key,init});const handler=routes[key]||(routes.fallback&&routes.fallback(key,init));assert.ok(handler,'unexpected '+key);return handler(init);
   },Pebble:{secureStorage:{getItem:async k=>storage.get(k),setItem:async(k,v)=>storage.set(k,v),removeItem:async k=>storage.delete(k)},
     registerActionHandler:fn=>action=fn,registerConfigHandler:fn=>config=fn,registerSourceHandler:fn=>source=fn}};
   vm.runInNewContext(SOURCE,sandbox);
   const configCall=m=>new Promise(resolve=>config(m,resolve));
-  return {calls,storage,routes,sandbox,config:configCall,connect:()=>configCall({type:'connect',session_key:'secret-cookie'}),
+  return {calls,errors,storage,routes,sandbox,config:configCall,connect:()=>configCall({type:'connect',session_key:'secret-cookie'}),
     action:(name,args={})=>new Promise(resolve=>action({action:name,args},{ok:r=>resolve({ok:true,...r}),error:(code,message)=>resolve({code,message})})),
     source:(item='configured')=>new Promise(resolve=>source({category:'agent',item},{data:resolve,error:(code,message)=>resolve({code,message})}))};
 }
@@ -284,12 +288,16 @@ test('with no chat named a message starts a new conversation under the root mess
   const r=await f.action('send_to_agent',{message:'hello 世界'});
   assert.equal(r.ok,true);assert.match(r.text,/new chat/);
   const create=f.calls.find(c=>c.key===CREATE),created=JSON.parse(create.init.body);
-  assert.equal(created.name,'');assert.equal(r.session_id,'chat:'+created.uuid);assert.equal(r.url,'https://claude.ai/chat/'+created.uuid);
+  assert.equal(created.name,'');assert.equal(created.include_conversation_preferences,true);
+  assert.equal(r.session_id,'chat:'+created.uuid);assert.equal(r.url,'https://claude.ai/chat/'+created.uuid);
   const completion=JSON.parse(posts(f)[1].init.body);
   assert.equal(posts(f)[1].key,'POST '+BASE+'/chat_conversations/'+created.uuid+'/completion');
   assert.equal(completion.parent_message_uuid,ROOT);assert.equal(completion.prompt,'hello 世界 ⌚');
-  // Besides the two POSTs, only the new chat itself may be read (for the saved turn).
-  assert.deepEqual(f.calls.filter(c=>!c.key.startsWith('GET '+BASE+'/chat_conversations/'+created.uuid+'?')).map(c=>c.key.split(' ')[0]),['POST','POST']);
+  assert.equal(completion.timezone,Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  assert.equal(completion.tools,undefined);
+  // Besides the two POSTs and tool discovery, only the new chat itself may be read (for the saved turn).
+  const allowedGet=k=>k.startsWith('GET '+BASE+'/chat_conversations/'+created.uuid+'?')||k==='GET '+MCP_SERVERS||k==='GET /api/account';
+  assert.deepEqual(f.calls.filter(c=>!allowedGet(c.key)).map(c=>c.key.split(' ')[0]),['POST','POST']);
 });
 test('a null chat_id means no chat was named',async()=>{
   const f=fixture();await f.connect();newChatRoutes(f);
@@ -358,7 +366,7 @@ test('chat_id "new" always starts a new Claude chat, whatever the kind and mode'
     f.calls.length=0;const r=await f.action('send_to_agent',{chat_id,message:'hello'});
     assert.match(r.text,/new chat/);assert.ok(r.session_id.startsWith('chat:'));
     assert.deepEqual(JSON.parse(r.semanticResult),{type:'MESSAGE_SENT',recipientName:'Claude',text:'hello ⌚',contactId:r.session_id});assert.ok(f.calls.some(c=>c.key===CREATE));
-    assert.ok(!f.calls.some(c=>c.key.startsWith('GET')&&!c.key.startsWith('GET '+BASE+'/chat_conversations/'+r.session_id.slice(5)+'?')));
+    assert.ok(!f.calls.some(c=>c.key.startsWith('GET')&&!c.key.startsWith('GET '+BASE+'/chat_conversations/'+r.session_id.slice(5)+'?')&&c.key!=='GET '+MCP_SERVERS&&c.key!=='GET /api/account'));
   }
   await f.config({type:'kind',kind:'claude'});
   assert.match((await f.action('send_to_agent',{chat_id:'new',message:'hello'})).text,/new chat/);
@@ -625,4 +633,156 @@ test('agent/chats leaves out archived chats and Code sessions',async()=>{
     'GET /v1/code/sessions?limit=100':()=>json({data:[{id:CODE,title:'CoreApp'},{id:'cse_arch',title:'Done',status:'archived'}],next_cursor:null})});
   await f.connect();
   assert.deepEqual([...(await f.source('chats')).instances.map(i=>i.instanceId)].sort(),['chat:'+CHAT,'code:'+CODE].sort());
+});
+
+const SRV_LINEAR='66666666-6666-4666-8666-666666666666', SRV_CAL='77777777-7777-4777-8777-777777777777';
+const SRV_SKIP='88888888-8888-4888-8888-888888888888', SRV_BAD='99999999-9999-4999-8999-999999999999';
+const mcpTool=(name,extra={})=>({name,description:'Run '+name,inputSchema:{type:'object',properties:{q:{type:'string'}}},
+  enabled_key:SRV_LINEAR+':'+name,always_approved_key:SRV_LINEAR+':'+name+'-0123456789abcdef0123456789abcdef',...extra});
+
+test('chat sends attach connected MCP connector tools and web search with backend_execution',async()=>{
+  const f=fixture({
+    ['GET '+MCP_SERVERS]:()=>json([
+      {uuid:SRV_LINEAR,name:'Linear',url:'https://mcp.linear.app/mcp',connection_state:'connected'},
+      {uuid:SRV_CAL,name:'Calendar',url:'https://cal.example/mcp',connection_state:null,connection:{eligible:true}},
+      {uuid:SRV_SKIP,name:'Disconnected',url:'https://off.example/mcp',connection_state:'disconnected',connection:{eligible:true}},
+      {uuid:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',name:'Errored',url:'https://err.example/mcp',connection_state:'error'},
+      {uuid:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',name:'Initiated',url:'https://init.example/mcp',connection_state:'initiated'},
+      {uuid:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',name:'TurnedOff',url:'https://muted.example/mcp',connection_state:'connected',member_turned_off:true},
+      {uuid:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',name:'PolicyBlocked',url:'https://pol.example/mcp',connection_state:'connected',org_policy_blocked:true},
+      {uuid:'not-a-uuid',name:'BadId',url:'https://bad.example/mcp',connection_state:'connected'},
+    ]),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools']:()=>json({tools:[
+      mcpTool('list_issues',{annotations:{readOnlyHint:true},_meta:{ui:{resourceUri:'ui://linear/list'}}}),
+      mcpTool('create_issue',{default_user_permission:'ask',_meta:{'ui/resourceUri':'ui://linear/new'}}),
+    ]}),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_CAL+'/tools']:()=>json({tools:[
+      mcpTool('list_events',{enabled_key:SRV_CAL+':list_events',always_approved_key:SRV_CAL+':list_events-0123456789abcdef0123456789abcdef',default_user_permission:'allow'}),
+    ]}),
+    'GET /api/account':()=>json({settings:{enabled_web_search:true,enabled_mcp_tools:{}}}),
+  });
+  await f.connect();newChatRoutes(f);f.calls.length=0;
+  const r=await f.action('send_to_agent',{message:'check Linear'});assert.equal(r.ok,true);
+  const completion=JSON.parse(posts(f)[1].init.body);
+  assert.deepEqual(completion.tools,[
+    {name:'list_issues',description:'Run list_issues',input_schema:{type:'object',properties:{q:{type:'string'}}},
+      integration_name:'Linear',mcp_server_uuid:SRV_LINEAR,mcp_server_url:'https://mcp.linear.app/mcp',
+      needs_approval:false,backend_execution:true,is_mcp_app:true,read_only_hint:true},
+    {name:'create_issue',description:'Run create_issue',input_schema:{type:'object',properties:{q:{type:'string'}}},
+      integration_name:'Linear',mcp_server_uuid:SRV_LINEAR,mcp_server_url:'https://mcp.linear.app/mcp',
+      needs_approval:true,backend_execution:true,is_mcp_app:true},
+    {name:'list_events',description:'Run list_events',input_schema:{type:'object',properties:{q:{type:'string'}}},
+      integration_name:'Calendar',mcp_server_uuid:SRV_CAL,mcp_server_url:'https://cal.example/mcp',
+      needs_approval:false,backend_execution:true,is_mcp_app:false},
+    {type:'web_search_v0',name:'web_search'},
+  ]);
+  const toolGets=f.calls.filter(c=>c.key.includes('/mcp/remote_servers/')).map(c=>c.key);
+  assert.deepEqual(toolGets,['GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools','GET '+BASE+'/mcp/remote_servers/'+SRV_CAL+'/tools']);
+});
+
+test('connector tool filtering, approval rules, and chat vs account settings precedence',async()=>{
+  const aKey=name=>SRV_LINEAR+':'+name+'-0123456789abcdef0123456789abcdef';
+  const f=fixture({
+    ['GET '+DETAIL]:()=>json({...chat(),settings:{enabled_web_search:false,enabled_mcp_tools:{
+      [SRV_LINEAR+':chat_disabled']:false,
+      [SRV_LINEAR+':explicitly_enabled']:true,
+      [SRV_LINEAR+':always_allowed']:true,
+      [SRV_LINEAR+':cap_ask']:true,
+      [SRV_LINEAR+':rbac_ask']:true,
+      [SRV_LINEAR+':explicit_deny_approval']:true,
+    }}}),
+    ['GET '+MCP_SERVERS]:()=>json([
+      {uuid:SRV_LINEAR,name:'Linear',url:'https://mcp.linear.app/mcp',connection_state:'connected'},
+      {uuid:SRV_CAL,name:'MutedOnPayload',url:'https://muted.example/mcp',connection_state:'connected'},
+    ]),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools']:()=>json({tools:[
+      mcpTool('chat_disabled'),
+      mcpTool('account_disabled'),
+      mcpTool('new_tool_blocked_by_newtools'),
+      mcpTool('no_enabled_key',{enabled_key:undefined}),
+      mcpTool('user_off',{enabled_key:SRV_LINEAR+':explicitly_enabled',user_disabled:true}),
+      mcpTool('org_blocked',{enabled_key:SRV_LINEAR+':explicitly_enabled',org_max_permission:'blocked'}),
+      mcpTool('app_only',{enabled_key:SRV_LINEAR+':explicitly_enabled',_meta:{ui:{visibility:['app']}}}),
+      mcpTool('bad name!',{enabled_key:SRV_LINEAR+':explicitly_enabled'}),
+      {description:'missing name',inputSchema:{type:'object'},enabled_key:SRV_LINEAR+':explicitly_enabled'},
+      {name:null,description:'null name',inputSchema:{type:'object'},enabled_key:SRV_LINEAR+':explicitly_enabled'},
+      {name:123,description:'number name',inputSchema:{type:'object'},enabled_key:SRV_LINEAR+':explicitly_enabled'},
+      mcpTool('bad_schema',{enabled_key:SRV_LINEAR+':explicitly_enabled',inputSchema:{type:'array'}}),
+      mcpTool('explicitly_enabled'),
+      mcpTool('always_allowed',{default_user_permission:'ask'}),
+      mcpTool('cap_ask',{effective_max_permission:'ask',default_user_permission:'allow'}),
+      mcpTool('rbac_ask',{org_max_permission:'allow',rbac_max_permission:'ask',default_user_permission:'allow',annotations:{readOnlyHint:true}}),
+      mcpTool('explicit_deny_approval',{default_user_permission:'allow',annotations:{readOnlyHint:true}}),
+    ]}),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_CAL+'/tools']:()=>json({member_turned_off:true,tools:[mcpTool('hidden')]}),
+    'GET /api/account':()=>json({settings:{enabled_web_search:true,enabled_mcp_tools:{
+      [SRV_LINEAR+':account_disabled']:false,
+      ['newtools='+SRV_LINEAR]:false,
+      [aKey('always_allowed')]:true,
+      [aKey('cap_ask')]:true,
+      [aKey('rbac_ask')]:true,
+      [aKey('explicit_deny_approval')]:false,
+    }}}),
+  });
+  await f.connect();
+  assert.equal((await sendChat(f)).ok,true);
+  const completion=JSON.parse(posts(f)[0].init.body);
+  assert.deepEqual(completion.tools.map(t=>[t.name,t.needs_approval]),[
+    ['explicitly_enabled',true],
+    ['always_allowed',false],
+    ['cap_ask',true],
+    ['rbac_ask',true],
+    ['explicit_deny_approval',true],
+  ]);
+  // Empty chat enabled_mcp_tools ({}) still inherits account-level tool disables (and web search).
+  f.routes['GET '+DETAIL]=()=>json({...chat(),settings:{enabled_mcp_tools:{}}});
+  f.calls.length=0;
+  assert.equal((await sendChat(f)).ok,true);
+  assert.deepEqual(JSON.parse(posts(f)[0].init.body).tools,[{type:'web_search_v0',name:'web_search'}]);
+});
+
+test('new-chat tool discovery runs before createChat and polling respects the action clock budget',async()=>{
+  const f=fixture({
+    ['GET '+MCP_SERVERS]:()=>json([{uuid:SRV_LINEAR,name:'Linear',url:'https://mcp.linear.app/mcp',connection_state:'connected'}]),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools']:()=>json({tools:[mcpTool('list_issues',{annotations:{readOnlyHint:true}})]}),
+  });
+  await f.connect();newChatRoutes(f);f.calls.length=0;
+  assert.equal((await f.action('send_to_agent',{message:'hi'})).ok,true);
+  const keys=f.calls.map(c=>c.key);
+  assert.ok(keys.indexOf('GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools')<keys.indexOf(CREATE));
+  // If discovery already burned the action budget, savedTurn polling does not spin for another 12 s.
+  let t=1000,polls=0;
+  const g=fixture({
+    ['GET '+MCP_SERVERS]:()=>{t+=17500;return json([]);},
+    ['GET '+DETAIL]:()=>{polls++;return json(chat());},
+    ['POST '+POST]:async init=>{await Promise.resolve();return completionStream(init);},
+  },()=>t);
+  await g.connect();polls=0;
+  assert.equal((await sendChat(g)).ok,true);
+  assert.equal(polls,1); // only the initial detail() read, zero savedTurn polls after budget expired
+});
+
+test('failing MCP servers do not block chat sends and server UUIDs are redacted in error logs',async()=>{
+  const f=fixture({
+    ['GET '+MCP_SERVERS]:()=>json([
+      {uuid:SRV_LINEAR,name:'Linear',url:'https://mcp.linear.app/mcp',connection_state:'connected'},
+      {uuid:SRV_BAD,name:'Broken',url:'https://broken.example/mcp',connection_state:'connected'},
+    ]),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_LINEAR+'/tools']:()=>json({tools:[mcpTool('list_issues',{annotations:{readOnlyHint:true}})]}),
+    ['GET '+BASE+'/mcp/remote_servers/'+SRV_BAD+'/tools']:()=>json({error:'bad gateway'},502),
+    'GET /api/account':()=>{throw new Error('account down');},
+  });
+  await f.connect();newChatRoutes(f);
+  assert.equal((await f.action('send_to_agent',{message:'hi'})).ok,true);
+  const completion=JSON.parse(posts(f)[1].init.body);
+  assert.deepEqual(completion.tools.map(t=>t.name),['list_issues']);
+  assert.ok(f.errors.some(e=>e.includes('/remote_servers/:id/tools: HTTP 502')));
+  assert.ok(!f.errors.some(e=>e.includes(SRV_BAD)));
+  // Total connector discovery failure still sends the message without a tools key, and timeZone falls back to UTC.
+  const g=fixture({['GET '+MCP_SERVERS]:()=>json({},500)});
+  g.sandbox.Intl={DateTimeFormat:()=>{throw new Error('no intl');}};
+  await g.connect();newChatRoutes(g);
+  assert.equal((await g.action('send_to_agent',{message:'hi'})).ok,true);
+  const body=JSON.parse(posts(g)[1].init.body);
+  assert.equal(body.tools,undefined);assert.equal(body.timezone,'UTC');
 });

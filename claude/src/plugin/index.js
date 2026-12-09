@@ -15,9 +15,11 @@ var NEW_CHAT = ['new', 'new chat'];
 // chat_id values that always start a new Claude Code session on the environment chosen in settings.
 var NEW_TASK = ['new task', 'new code', 'new session', 'new code session'];
 var ENV_ID = /^env_[A-Za-z0-9_-]{1,120}$/;
+var TOOL_NAME = /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/;
+var APPROVAL_HASH = /-[0-9a-f]{32}$/;
 // Reads for a just-posted chat turn while its reply streams. Claude saved one ~2.4 s after the POST
 // (November 18, 2026); plugins have no timers, so back-to-back reads are bounded by time and count.
-var TURN_WAIT_MS = 12000, TURN_READS = 40;
+var TURN_WAIT_MS = 12000, TURN_READS = 40, ACTION_BUDGET_MS = 17000;
 // "start a new chat/task <prompt>" spoken as the message itself, when the host didn't pick a chat_id.
 var START_NEW = /^\s*(?:please\s+)?start\s+(?:a\s+)?new\s+(?:claude\s+code\s+|code\s+)?(chat|task|session)\b[\s:,.-]*/i;
 function parseStartNew(message) {
@@ -108,6 +110,80 @@ function sessionRef(value) {
   if (parts.length !== 2 || !((parts[0] === 'chat' && UUID.test(parts[1])) ||
       (parts[0] === 'code' && CODE_ID.test(parts[1])))) throw invalid('Use a chat id from agent/chats.');
   return { kind: parts[0], id: parts[1], ref: value };
+}
+// The phone's IANA zone, so Claude reads "tomorrow" or "at 3pm" in the user's time.
+function timeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (_) { return 'UTC'; }
+}
+function hasOwn(obj, key) {
+  return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+}
+function plainObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+function isToolDisabled(enabledMap, enabledKey, serverUuid) {
+  if (!enabledMap) return false;
+  if (typeof enabledKey === 'string' && enabledKey) {
+    var value = hasOwn(enabledMap, enabledKey) ? enabledMap[enabledKey] : undefined;
+    if (value === false) return true;
+    if (value === true && !APPROVAL_HASH.test(enabledKey)) return false;
+  }
+  var newKey = 'newtools=' + serverUuid;
+  return hasOwn(enabledMap, newKey) && enabledMap[newKey] === false;
+}
+function isToolModelVisible(tool) {
+  var vis = tool._meta && tool._meta.ui && tool._meta.ui.visibility;
+  return !Array.isArray(vis) || vis.indexOf('model') >= 0;
+}
+function isMcpApp(tool) {
+  var meta = tool._meta;
+  var uri = meta && (meta.ui && meta.ui.resourceUri || meta['ui/resourceUri']);
+  return typeof uri === 'string' && uri.indexOf('ui://') === 0;
+}
+function toolNeedsApproval(tool, enabledMap) {
+  if (tool.effective_max_permission === 'ask' || tool.org_max_permission === 'ask' || tool.rbac_max_permission === 'ask') return true;
+  if (typeof tool.always_approved_key === 'string' && tool.always_approved_key && hasOwn(enabledMap, tool.always_approved_key)) {
+    if (enabledMap[tool.always_approved_key] === true) return false;
+    if (enabledMap[tool.always_approved_key] === false) return true;
+  }
+  if (tool.default_user_permission === 'allow') return false;
+  if (tool.default_user_permission === 'ask') return true;
+  return !(tool.annotations && tool.annotations.readOnlyHint === true);
+}
+function isServerConnected(server) {
+  if (!server || !UUID.test(server.uuid) || typeof server.name !== 'string' || typeof server.url !== 'string') return false;
+  if (server.member_turned_off === true || server.org_policy_blocked === true) return false;
+  if (server.connection && server.connection.member_turned_off === true) return false;
+  var cs = server.connection_state;
+  if (cs === 'connected') return true;
+  return (cs === null || cs === undefined) && !!(server.connection && server.connection.eligible === true);
+}
+function buildConnectorTools(server, payload, enabledMap, approvalMap) {
+  if (!payload || payload.member_turned_off === true || !Array.isArray(payload.tools)) return [];
+  var approvals = approvalMap === undefined ? enabledMap : approvalMap;
+  var out = [];
+  payload.tools.forEach(function (t) {
+    if (!t || typeof t !== 'object' || typeof t.name !== 'string' || !TOOL_NAME.test(t.name) || !isToolModelVisible(t)) return;
+    var schema = t.inputSchema;
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return;
+    if (t.user_disabled === true) return;
+    if (t.effective_max_permission === 'blocked' || t.org_max_permission === 'blocked' || t.rbac_max_permission === 'blocked') return;
+    if (isToolDisabled(enabledMap, t.enabled_key, server.uuid)) return;
+    var entry = {
+      name: t.name,
+      description: typeof t.description === 'string' ? t.description : '',
+      input_schema: schema,
+      integration_name: server.name,
+      mcp_server_uuid: server.uuid,
+      mcp_server_url: server.url,
+      needs_approval: toolNeedsApproval(t, approvals),
+      backend_execution: true,
+      is_mcp_app: isMcpApp(t),
+    };
+    if (t.annotations && typeof t.annotations.readOnlyHint === 'boolean') entry.read_only_hint = t.annotations.readOnlyHint;
+    out.push(entry);
+  });
+  return out;
 }
 function requestId() {
   var bytes = new Uint8Array(16);
@@ -216,8 +292,8 @@ function createService(storage, fetch, now) {
     }
     if (path.endsWith('/completion')) headers.Accept = 'text/event-stream';
     var response;
-    // Org, chat and session ids identify the user's chats.
-    var route = path.split('?')[0].replace(/\/(organizations|chat_conversations|sessions|channels)\/[^/]+/g, '/$1/:id');
+    // Org, chat, session and server ids identify the user's chats and connectors.
+    var route = path.split('?')[0].replace(/\/(organizations|chat_conversations|sessions|channels|remote_servers)\/[^/]+/g, '/$1/:id');
     try {
       response = await fetch(ORIGIN + path, { method: method, headers: headers,
         body: body === undefined ? undefined : JSON.stringify(body) });
@@ -427,11 +503,45 @@ function createService(storage, fetch, now) {
   }
   async function createChat(state) {
     var id = requestId();
-    var response = await call(state, 'POST', orgPath(state) + '/chat_conversations', { uuid: id, name: '' }, false);
+    var response = await call(state, 'POST', orgPath(state) + '/chat_conversations',
+      { uuid: id, name: '', include_conversation_preferences: true }, false);
     var data;
     try { data = await response.json(); } catch (_) { throw PluginError('PLUGIN_UNAVAILABLE', 'Could not start a new Claude chat. Nothing was sent.'); }
     if (!data || data.uuid !== id) throw PluginError('PLUGIN_UNAVAILABLE', 'Could not start a new Claude chat. Nothing was sent.');
     return data;
+  }
+  // ponytail: uncached per-send discovery (no localStorage cache for ~1.5 MB tool payloads) and plugins have no fetch timeout; runs before createChat so a stall never orphans an empty chat.
+  async function fetchToolsData(state) {
+    try {
+      var base = orgPath(state);
+      var pair = await Promise.all([
+        json(state, base + '/mcp/remote_servers_with_connection').catch(function () { return null; }),
+        json(state, '/api/account').catch(function () { return null; }),
+      ]);
+      var servers = (Array.isArray(pair[0]) ? pair[0] : []).filter(isServerConnected);
+      var payloads = await Promise.all(servers.map(function (s) {
+        return json(state, base + '/mcp/remote_servers/' + s.uuid + '/tools').catch(function () { return null; });
+      }));
+      return { servers: servers, payloads: payloads, accountSettings: pair[1] && pair[1].settings || null };
+    } catch (_) {
+      return null;
+    }
+  }
+  function resolveChatTools(toolsData, chatSettings) {
+    if (!toolsData) return [];
+    var accountSettings = toolsData.accountSettings;
+    var chatMap = plainObject(chatSettings && chatSettings.enabled_mcp_tools);
+    var accountMap = plainObject(accountSettings && accountSettings.enabled_mcp_tools);
+    var enabledMap = accountMap && chatMap ? Object.assign({}, accountMap, chatMap) : (chatMap || accountMap);
+    var approvalMap = accountMap && chatMap ? Object.assign({}, chatMap, accountMap) : (accountMap || chatMap);
+    var webSearch = chatSettings && typeof chatSettings.enabled_web_search === 'boolean'
+      ? chatSettings.enabled_web_search : !!(accountSettings && accountSettings.enabled_web_search);
+    var tools = [];
+    toolsData.servers.forEach(function (s, i) {
+      tools = tools.concat(buildConnectorTools(s, toolsData.payloads[i], enabledMap, approvalMap));
+    });
+    if (webSearch) tools.push({ type: 'web_search_v0', name: 'web_search' });
+    return tools;
   }
   // The id of the human turn posted under [parent] once Claude has saved it, else null. Turns in
   // [known] predate the send; a failed read throws.
@@ -448,11 +558,13 @@ function createService(storage, fetch, now) {
     return turn ? turn.uuid : null;
   }
   // Posts one human turn under [parent] and returns the delivered message id, or throws uncertain().
-  async function completeChat(state, chatId, data, parent, text) {
+  async function completeChat(state, chatId, data, parent, text, toolsData, deadline) {
     var id = requestId(), assistantId = requestId();
+    var tools = resolveChatTools(toolsData, data && data.settings);
     var body = { prompt: text, parent_message_uuid: parent,
       turn_message_uuids: { human_message_uuid: id, assistant_message_uuid: assistantId },
-      timezone: 'UTC', locale: 'en-US', attachments: [], files: [], sync_sources: [], rendering_mode: 'messages' };
+      timezone: timeZone(), locale: 'en-US', attachments: [], files: [], sync_sources: [], rendering_mode: 'messages' };
+    if (tools.length > 0) body.tools = tools;
     if (typeof data.model === 'string' && data.model) body.model = data.model;
     var known = Object.create(null);
     (Array.isArray(data.chat_messages) ? data.chat_messages : []).forEach(function (m) { if (m) known[m.uuid] = true; });
@@ -464,7 +576,8 @@ function createService(storage, fetch, now) {
     reply.then(function () { settled = true; }, function () { settled = true; });
     try {
       // ponytail: back-to-back reads (~3/s on a phone) since plugins have no timers; space them if the host adds one.
-      for (var reads = 0, until = now() + TURN_WAIT_MS; reads < TURN_READS && !settled && now() < until; reads++) {
+      var until = Math.min(now() + TURN_WAIT_MS, deadline);
+      for (var reads = 0; reads < TURN_READS && !settled && now() < until; reads++) {
         var saved = await savedTurn(state, chatId, parent, id, text, known);
         if (failed) break; // A refused POST is reported as before, whatever a read showed.
         if (saved) return saved;
@@ -498,7 +611,7 @@ function createService(storage, fetch, now) {
     try { receipt = await response.json(); } catch (_) { throw uncertain(); }
     if (!receipt || !Array.isArray(receipt.results) || receipt.results.length !== 1 || !receipt.results[0].event_id) throw uncertain();
   }
-  async function send(state, ref, text) {
+  async function send(state, ref, text, deadline) {
     if (ref.isNewTask) {
       // Same create body claude.ai/code sends; the prompt then goes as the first event, as the web app does.
       var created, session;
@@ -524,8 +637,9 @@ function createService(storage, fetch, now) {
         semanticResult: messageSent('Claude Code', 'code:' + session.id, text) };
     }
     if (ref.isNew) {
+      var toolsData = await fetchToolsData(state);
       var chat = await createChat(state);
-      var messageId = await completeChat(state, chat.uuid, chat, ROOT_MESSAGE, text);
+      var messageId = await completeChat(state, chat.uuid, chat, ROOT_MESSAGE, text, toolsData, deadline);
       return { text: 'Message submitted to Claude in a new chat.', session_id: 'chat:' + chat.uuid,
         message_id: messageId, url: ORIGIN + '/chat/' + chat.uuid,
         semanticResult: messageSent('Claude', 'chat:' + chat.uuid, text) };
@@ -551,7 +665,8 @@ function createService(storage, fetch, now) {
     } else {
       var branch = chatBranch(data), leaf = branch.messages[branch.messages.length - 1];
       if (leaf.sender !== 'assistant' || data.is_streaming) throw invalid('Wait for Claude to finish the current reply before sending.');
-      id = await completeChat(state, ref.id, data, branch.leaf, text);
+      var existingTools = await fetchToolsData(state);
+      id = await completeChat(state, ref.id, data, branch.leaf, text, existingTools, deadline);
     }
     var title = (ref.kind === 'chat' ? data.name : data.title) || 'Untitled';
     return { text: 'Message submitted to Claude: ' + title + '.',
@@ -628,6 +743,7 @@ function createService(storage, fetch, now) {
     if (typeof args.message !== 'string' || !args.message.trim() || args.message.length > 16000) {
       throw invalid('Provide a message between 1 and 16,000 characters.');
     }
+    var startedAt = now();
     var state = await required();
     orgPath(state);
     var message = args.message, chatId = args.chat_id, spoken = !chatId && parseStartNew(message);
@@ -638,7 +754,7 @@ function createService(storage, fetch, now) {
     var ref = await resolve(state, chatId);
     if (sending) throw invalid('A Claude message is already being sent. Check it before sending another.');
     sending = true;
-    try { return await send(state, ref, message + ' ⌚'); } finally { sending = false; }
+    try { return await send(state, ref, message + ' ⌚', startedAt + ACTION_BUDGET_MS); } finally { sending = false; }
   }
   async function source(request) {
     if (!request || request.category !== 'agent') throw invalid('Unsupported Claude source.');

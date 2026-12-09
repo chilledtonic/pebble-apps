@@ -1,3 +1,8 @@
+## 0.5.6
+
+- Messages to new and existing Claude chats now carry your enabled Claude connectors and web search, so Claude can use connected tools like Calendar and Linear from the ring.
+- Messages to a Claude chat carry the phone's time zone instead of UTC, so "tomorrow" or "at 3pm" means your local time.
+
 ## 0.5.5
 
 - "Send a message to the chat app Claude session …" asks the Pebble app more clearly to send to "chat app" instead of dropping the name and sending to the default destination (Claude Duet).
