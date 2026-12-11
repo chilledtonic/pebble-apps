@@ -216,6 +216,9 @@ test("agent/chats lists the account's bots by id and name", async () => {
     chats.instances.map((i) => [i.instanceId, i.properties.name.shortText.text]),
     [["g1", "Team"], ["a1", "Ada"]],
   );
+  // The default fixture has no avatar fields: shape and color are empty, and the group flag still publishes.
+  assert.deepEqual(chats.instances.map((i) => [i.properties.shape.shortText.text, i.properties.color.shortText.text, i.properties.group.boolean.value]),
+    [["", "", true], ["", "", false]]);
   const noAuth = await createService(memoryStorage(), fakeGrokBot().fetch)
     .source({ category: "agent", item: "chats" })
     .catch((e) => e);
@@ -282,6 +285,50 @@ async function connectedWithCache() {
   await createService(storage, grok.fetch, cache).config({ type: "connect", accessToken: "cursor-token" });
   return { storage, cache, grok };
 }
+
+test("agent/chats publishes shape, color and group, and not the avatar image", async () => {
+  const grok = fakeGrokBot();
+  const image = "data:image/png;base64," + "A".repeat(4000);
+  const agents = [
+    { id: "g1", name: "Team", isGroup: true, memberIds: ["a1"], avatarShape: "hexagon", avatarColor: "#112233", avatarDataUrl: image },
+    { id: "a1", name: "Ada", avatarShape: "circle", avatarColor: "#abcdef", avatarDataUrl: image },
+    { id: "b2", name: "Null", avatarShape: null, avatarColor: null, avatarDataUrl: image },
+    { id: "b3", name: "Bare", avatarDataUrl: image },
+  ];
+  const fetch = async (url, init) => url.endsWith("/api/listAgents")
+    ? { ok: true, status: 200, text: async () => JSON.stringify({ agents }) }
+    : grok.fetch(url, init);
+  const storage = memoryStorage();
+  const cache = memoryStorage();
+  await createService(storage, fetch, cache).config({ type: "connect", accessToken: "cursor-token" });
+  const chats = await createService(storage, fetch, cache).source(CHATS);
+  assert.deepEqual(chats.instances.map((i) => ({
+    id: i.instanceId,
+    name: i.properties.name.shortText.text,
+    shape: i.properties.shape.shortText.text,
+    color: i.properties.color.shortText.text,
+    group: i.properties.group.boolean.value,
+  })), [
+    { id: "g1", name: "Team", shape: "hexagon", color: "#112233", group: true },
+    { id: "a1", name: "Ada", shape: "circle", color: "#abcdef", group: false },
+    { id: "b2", name: "Null", shape: "", color: "", group: false },
+    { id: "b3", name: "Bare", shape: "", color: "", group: false },
+  ]);
+  const packed = JSON.stringify({ chats, cached: botsCache(cache) });
+  assert.equal(packed.includes(image), false);
+  assert.equal(packed.includes("avatarDataUrl"), false);
+});
+
+test("agent/chats publishes empty shape and color for a list saved before those fields", async () => {
+  const { storage, cache } = await connectedWithCache();
+  const entry = botsCache(cache);
+  entry.bots = entry.bots.map(({ id, name, group }) => ({ id, name, group }));
+  cache.setItem("grokbot.bots.v1", JSON.stringify(entry));
+  const chats = await createService(storage, offline, cache).source(CHATS);
+  assert.deepEqual(chats.instances.map((i) => [
+    i.instanceId, i.properties.shape.shortText.text, i.properties.color.shortText.text, i.properties.group.boolean.value,
+  ]), [["g1", "", "", true], ["a1", "", "", false]]);
+});
 
 test("agent/chats serves a recent cached list without the network", async () => {
   const { storage, cache } = await connectedWithCache();

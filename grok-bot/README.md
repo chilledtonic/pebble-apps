@@ -13,7 +13,8 @@ An Index agent destination (see `agent` in CoreApp's `plugins.md`).
 - `read_grok_bot({ limit?, chat_id? })` returns a bot's latest replies; `chat_id` resolves the
   same way, defaulting to the default bot.
 - `agent/chats`: one instance per bot or group; `instanceId` is its id, `name` its nickname when
-  set, else its name. A bot list under 5 minutes old (kept in `localStorage`, apart from
+  set, else its name. `shape` and `color` are the avatar (empty when the bot has none); `group` is
+  true for a group. The avatar image is not included. A bot list under 5 minutes old (kept in `localStorage`, apart from
   credentials, per sign-in) is served without the network; otherwise the read relists, falling
   back to the old list if that fails. Disconnecting or signing in again clears it.
 - `agent/configured`: true once signed in and a default bot is chosen; `name` is that bot's

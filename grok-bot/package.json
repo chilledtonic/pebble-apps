@@ -1,7 +1,7 @@
 {
   "name": "grok-bot",
   "author": "Core Devices",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -44,6 +44,15 @@
           "properties": {
             "name": [
               "shortText"
+            ],
+            "shape": [
+              "shortText"
+            ],
+            "color": [
+              "shortText"
+            ],
+            "group": [
+              "boolean"
             ]
           },
           "supportsMultiple": true,

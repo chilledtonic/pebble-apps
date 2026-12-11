@@ -312,6 +312,9 @@ function createService(storage, fetch, cache) {
           id: String(a.id || a.agentId),
           name: a.name || a.title || "Untitled bot",
           group: a.isGroup === true || (a.isGroup == null && members.length > 0),
+          // The avatar bitmap (avatarDataUrl) does not fit an AppMessage, so only the shape and color travel.
+          shape: typeof a.avatarShape === "string" ? a.avatarShape : "",
+          color: typeof a.avatarColor === "string" ? a.avatarColor : "",
         };
       });
     if (state) await cacheBots(account(state), listedAt, list);
@@ -631,7 +634,12 @@ function createService(storage, fetch, cache) {
       }
     }
     return { validUntilMs: Date.now() + 900000, instances: list.map(function (b) {
-      return { instanceId: b.id, properties: { name: { shortText: { text: spoken(state, b) } } } };
+      return { instanceId: b.id, properties: {
+        name: { shortText: { text: spoken(state, b) } },
+        shape: { shortText: { text: typeof b.shape === "string" ? b.shape : "" } },
+        color: { shortText: { text: typeof b.color === "string" ? b.color : "" } },
+        group: { boolean: { value: b.group === true } },
+      } };
     }) };
   }
 

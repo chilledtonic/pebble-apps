@@ -1,3 +1,7 @@
+## 0.4.4
+
+- Each bot on agent/chats now includes its avatar shape and color, and whether it is a group, so a watchapp can draw the avatar and tell groups from bots. A bot with no shape or color still appears, with those fields empty. The avatar image is not sent.
+
 ## 0.4.3
 
 - Hold to speak could drop the message with "Grok Bot is responding slowly" when the Grok Bot computer was asleep (MOB-18002). Waking it takes about 10 seconds, and the plugin gave up on its own just before sending. It now allows for that wake-up and sends, leaving the send itself about 6 seconds of the app's 20 second limit.
